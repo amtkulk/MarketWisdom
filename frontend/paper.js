@@ -265,7 +265,6 @@ const Paper = {
     // ── F&O ──
     foPadHtml() {
         const sel = 'padding:8px 10px;border:1px solid var(--border-color);border-radius:8px;font-size:13px;background:var(--bg-card);color:var(--text-primary)';
-        const T = { iron_condor: 'Iron condor', short_straddle: 'Short straddle', long_straddle: 'Long straddle', short_strangle: 'Short strangle', long_strangle: 'Long strangle', bull_call_spread: 'Bull call spread', bear_put_spread: 'Bear put spread' };
         return `<div class="card" style="margin-bottom:12px;padding:12px 14px">
                 <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
                     <label style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px">Underlying <select id="pt-und" style="${sel};min-width:140px"><option>${this.e(this.und)}</option></select></label>
@@ -275,11 +274,12 @@ const Paper = {
                 </div>
                 <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:10px;padding-top:10px;border-top:1px solid rgba(15,23,42,0.06)">
                     <b style="font-size:12.5px;color:var(--text-primary);align-self:center">Strategy builder</b>
-                    <label style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px">Strategy <select id="pt-tpl" style="${sel}">${Object.keys(T).map(k => '<option value="' + k + '"' + (k === this.tpl.template ? ' selected' : '') + '>' + T[k] + '</option>').join('')}</select></label>
+                    <label style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px">Strategy <select id="pt-tpl" style="${sel};max-width:260px"><option value="${this.e(this.tpl.template)}">Loading strategies…</option></select></label>
                     <label style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px">Lots <input id="pt-lots" type="number" min="1" value="${this.tpl.lots}" style="${sel};width:70px"></label>
-                    <label style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px" title="How many strikes away from ATM the sold (or OTM) legs are">Strikes from ATM <input id="pt-gap" type="number" min="0" value="${this.tpl.gap}" style="${sel};width:70px"></label>
-                    <label style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px" title="Distance between the sold leg and its protective wing">Wing width <input id="pt-width" type="number" min="1" value="${this.tpl.width}" style="${sel};width:70px"></label>
+                    <label id="pt-gap-l" style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px" title="How many strikes away from ATM the out-of-the-money legs are">Strikes from ATM <input id="pt-gap" type="number" min="0" value="${this.tpl.gap}" style="${sel};width:70px"></label>
+                    <label id="pt-width-l" style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px" title="Distance in strikes between neighbouring legs (e.g. a sold leg and its protective wing)">Wing width <input id="pt-width" type="number" min="1" value="${this.tpl.width}" style="${sel};width:70px"></label>
                     <button id="pt-build" class="btn" style="padding:9px 16px;font-size:13px">Build →</button>
+                    <div id="pt-tpl-about" style="flex-basis:100%;font-size:12px;color:var(--text-secondary);line-height:1.5"></div>
                 </div>
             </div>
             <div id="pt-basket"></div>
@@ -293,6 +293,8 @@ const Paper = {
         n.addEventListener('change', () => { this.nStrikes = parseInt(n.value); this.loadChain(); });
         ['tpl', 'lots', 'gap', 'width'].forEach(k => document.getElementById('pt-' + k).addEventListener('change', ev => { const key = k === 'tpl' ? 'template' : k; this.tpl[key] = k === 'tpl' ? ev.target.value : (parseInt(ev.target.value) || (k === 'gap' ? 0 : 1)); }));
         document.getElementById('pt-build').addEventListener('click', () => this.buildStrategy());
+        document.getElementById('pt-tpl').addEventListener('change', () => this.paintStrategyHelp());
+        this.loadStrategies();
         this.paintBasket();
         try {
             if (!this.unds) this.unds = (await this.call('underlyings')).items;
@@ -368,6 +370,30 @@ const Paper = {
         this.preview = null; this.strategyName = null; this.paintBasket(); this.runPreview();
     },
 
+    async loadStrategies() {
+        const sel = document.getElementById('pt-tpl'); if (!sel) return;
+        try {
+            if (!this.strats) this.strats = (await this.call('strategies')).items;
+            const order = ['Bullish', 'Bearish', 'Neutral', 'Big move'];
+            const label = { Bullish: '📈 Bullish', Bearish: '📉 Bearish', Neutral: '↔️ Neutral (range-bound)', 'Big move': '💥 Big move expected (volatility)' };
+            sel.innerHTML = order.map(g => '<optgroup label="' + label[g] + '">' + this.strats.filter(x => x.group === g)
+                .map(x => '<option value="' + x.key + '"' + (x.key === this.tpl.template ? ' selected' : '') + '>' + this.e(x.name) + '</option>').join('') + '</optgroup>').join('');
+            this.paintStrategyHelp();
+        } catch (e) { sel.innerHTML = '<option value="iron_condor">Iron condor</option>'; }
+    },
+    paintStrategyHelp() {
+        const sel = document.getElementById('pt-tpl'); if (!sel || !this.strats) return;
+        this.tpl.template = sel.value;
+        const x = this.strats.find(s => s.key === sel.value); if (!x) return;
+        const g = document.getElementById('pt-gap-l'), w = document.getElementById('pt-width-l');
+        if (g) g.style.display = x.uses.indexOf('g') >= 0 ? '' : 'none';
+        if (w) w.style.display = x.uses.indexOf('w') >= 0 ? '' : 'none';
+        const about = document.getElementById('pt-tpl-about');
+        if (about) about.innerHTML = '<b style="color:var(--text-primary)">' + this.e(x.name) + '</b> · ' + x.legs + ' leg' + (x.legs > 1 ? 's' : '') + ': ' + this.e(x.about)
+            + (x.calendar ? ' <span style="color:#a16207">Uses the chosen expiry and the next one.</span>' : '')
+            + (x.futures ? ' <span style="color:#a16207">Includes the nearest future.</span>' : '');
+    },
+
     async buildStrategy() {
         try {
             const d = await this.call('strategy', { body: Object.assign({ und: this.und, expiry: this.expiry }, this.tpl) });
@@ -407,8 +433,8 @@ const Paper = {
             h += '<div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.03)">'
                + box(pv.net_premium >= 0 ? 'Premium received' : 'Premium paid', this.rs(Math.abs(pv.net_premium)))
                + box('Margin needed', this.rs(pv.margin), this.e(pv.margin_src === 'none' ? 'no margin (buying only)' : pv.margin_src))
-               + box('Max profit', po.max_profit === null ? '<span style="color:var(--green)">Unlimited</span>' : this.pnl(po.max_profit))
-               + box('Max loss', po.max_loss === null ? '<span style="color:var(--red)">Unlimited</span>' : this.pnl(po.max_loss))
+               + box('Max profit', po.max_profit === null ? '<span style="color:var(--green)">Unlimited</span>' : this.pnl(po.max_profit), po.profit_at_zero ? 'only if ' + this.e(this.und) + ' fell to 0' : '')
+               + box('Max loss', po.max_loss === null ? '<span style="color:var(--red)">Unlimited</span>' : this.pnl(po.max_loss), po.loss_at_zero ? 'only if ' + this.e(this.und) + ' fell to 0' : '')
                + box('Breakeven' + (po.breakevens.length > 1 ? 's' : ''), po.breakevens.length ? po.breakevens.map(x => this.n(x, 0)).join(' / ') : '—')
                + box('Charges', this.rs(pv.charges), 'to enter · exit ≈ ' + this.rs(pv.charges_exit))
                + (av !== undefined ? box('Available', this.rs(av), (pv.margin + Math.max(0, -pv.net_premium) > av) ? '<b style="color:var(--red)">not enough</b>' : '') : '')
@@ -442,7 +468,7 @@ const Paper = {
             + (spot ? '<line x1="' + X(spot) + '" x2="' + X(spot) + '" y1="' + m.t + '" y2="' + (H - m.b) + '" stroke="#64748b" stroke-dasharray="3 3"/><text x="' + X(spot) + '" y="' + (H - 5) + '" font-size="10" fill="#64748b" text-anchor="middle">spot ' + Math.round(spot) + '</text>' : '')
             + '<text x="' + (m.l - 4) + '" y="' + (Y(y1) + 10) + '" font-size="10" fill="#16a34a" text-anchor="end">' + lab(y1) + '</text><text x="' + (m.l - 4) + '" y="' + Y(y0) + '" font-size="10" fill="#dc2626" text-anchor="end">' + lab(y0) + '</text>'
             + '<text x="' + m.l + '" y="' + (H - 5) + '" font-size="10" fill="#64748b">' + Math.round(x0) + '</text><text x="' + (W - m.r) + '" y="' + (H - 5) + '" font-size="10" fill="#64748b" text-anchor="end">' + Math.round(x1) + '</text></svg>'
-            + '<div style="font-size:11px;color:var(--text-secondary)">Profit or loss at expiry for each closing price of ' + this.e(this.und) + ' (before charges).</div>';
+            + '<div style="font-size:11px;color:var(--text-secondary)">Profit or loss at ' + (po.calendar ? 'the nearer expiry (' + this.e(po.at_date) + '), with the later leg valued at its current implied volatility,' : 'expiry') + ' for each closing price of ' + this.e(this.und) + ' (before charges).</div>';
     },
 
     async placeBasket() {

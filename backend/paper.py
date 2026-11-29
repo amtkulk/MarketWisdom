@@ -785,40 +785,119 @@ def chain(und, expiry=None, n=12):
             "at": now_ist().strftime("%H:%M:%S"), "market_open": market_open()}
 
 
-TEMPLATES = {
-    "long_straddle": "Long straddle (buy ATM call + put)", "short_straddle": "Short straddle (sell ATM call + put)",
-    "long_strangle": "Long strangle (buy OTM call + put)", "short_strangle": "Short strangle (sell OTM call + put)",
-    "iron_condor": "Iron condor (sell OTM call + put, buy wings)", "bull_call_spread": "Bull call spread",
-    "bear_put_spread": "Bear put spread",
+# Strategy library. Each leg: (strike offset in strikes from ATM as f(g, w), "CE"/"PE"/"FUT", BUY/SELL,
+# ratio (lots per strategy lot), expiry: 0 = the chosen expiry, 1 = the next one).
+#   g = "Strikes from ATM" (how far out the OTM / sold legs sit), w = "Wing width" (gap to the next leg)
+# Definitions follow the usual NSE conventions (e.g. Sensibull's strategy builder): blog.sensibull.com.
+B_, S_ = "BUY", "SELL"
+_Z = lambda g, w: 0
+STRATEGIES = {
+    # ── bullish ──
+    "long_call":       ("Long call", "Bullish", "Buy an at-the-money call. Gains if the market rises; loss limited to the premium.", "", [(_Z, "CE", B_, 1, 0)]),
+    "short_put":       ("Short put", "Bullish", "Sell an out-of-the-money put and keep the premium if the market stays above it.", "g", [(lambda g, w: -g, "PE", S_, 1, 0)]),
+    "bull_call_spread": ("Bull call spread", "Bullish", "Buy an ATM call, sell a higher call. Cheaper than a call; profit capped.", "w", [(_Z, "CE", B_, 1, 0), (lambda g, w: w, "CE", S_, 1, 0)]),
+    "bull_put_spread": ("Bull put spread", "Bullish", "Sell an ATM put, buy a lower put. Collects premium; loss capped.", "w", [(_Z, "PE", S_, 1, 0), (lambda g, w: -w, "PE", B_, 1, 0)]),
+    "call_ratio_back_spread": ("Call ratio back spread", "Bullish", "Sell 1 ATM call, buy 2 higher calls. Big gains on a sharp rise.", "w", [(_Z, "CE", S_, 1, 0), (lambda g, w: w, "CE", B_, 2, 0)]),
+    "long_synthetic":  ("Long synthetic future", "Bullish", "Buy an ATM call and sell an ATM put: behaves like buying the future.", "", [(_Z, "CE", B_, 1, 0), (_Z, "PE", S_, 1, 0)]),
+    "range_forward":   ("Range forward", "Bullish", "Buy an OTM call funded by selling an OTM put.", "g", [(lambda g, w: g, "CE", B_, 1, 0), (lambda g, w: -g, "PE", S_, 1, 0)]),
+    "bull_butterfly":  ("Bull butterfly", "Bullish", "A call butterfly placed above the market: best if it rises to the middle strike.", "gw", [(lambda g, w: g, "CE", B_, 1, 0), (lambda g, w: g + w, "CE", S_, 2, 0), (lambda g, w: g + 2 * w, "CE", B_, 1, 0)]),
+    "bull_condor":     ("Bull condor", "Bullish", "A call condor placed above the market: profits in a band above the price.", "gw", [(lambda g, w: g, "CE", B_, 1, 0), (lambda g, w: g + w, "CE", S_, 1, 0), (lambda g, w: g + 2 * w, "CE", S_, 1, 0), (lambda g, w: g + 3 * w, "CE", B_, 1, 0)]),
+    "long_call_calendar": ("Long calendar with calls", "Bullish", "Sell a near-expiry OTM call, buy the same strike in the next expiry.", "g", [(lambda g, w: g, "CE", S_, 1, 0), (lambda g, w: g, "CE", B_, 1, 1)]),
+    "long_futures":    ("Long futures", "Bullish", "Buy the nearest future.", "", [(None, "FUT", B_, 1, 0)]),
+    "protective_put":  ("Protective put (long future + put)", "Bullish", "Buy the future and an ATM put as insurance.", "", [(None, "FUT", B_, 1, 0), (_Z, "PE", B_, 1, 0)]),
+    "covered_call":    ("Covered call (long future + call)", "Bullish", "Buy the future, sell an OTM call to earn premium.", "g", [(None, "FUT", B_, 1, 0), (lambda g, w: g, "CE", S_, 1, 0)]),
+    # ── bearish ──
+    "long_put":        ("Long put", "Bearish", "Buy an at-the-money put. Gains if the market falls; loss limited to the premium.", "", [(_Z, "PE", B_, 1, 0)]),
+    "short_call":      ("Short call", "Bearish", "Sell an out-of-the-money call and keep the premium if the market stays below it.", "g", [(lambda g, w: g, "CE", S_, 1, 0)]),
+    "bear_put_spread": ("Bear put spread", "Bearish", "Buy an ATM put, sell a lower put. Cheaper than a put; profit capped.", "w", [(_Z, "PE", B_, 1, 0), (lambda g, w: -w, "PE", S_, 1, 0)]),
+    "bear_call_spread": ("Bear call spread", "Bearish", "Sell an ATM call, buy a higher call. Collects premium; loss capped.", "w", [(_Z, "CE", S_, 1, 0), (lambda g, w: w, "CE", B_, 1, 0)]),
+    "put_ratio_back_spread": ("Put ratio back spread", "Bearish", "Sell 1 ATM put, buy 2 lower puts. Big gains on a sharp fall.", "w", [(_Z, "PE", S_, 1, 0), (lambda g, w: -w, "PE", B_, 2, 0)]),
+    "short_synthetic": ("Short synthetic future", "Bearish", "Sell an ATM call and buy an ATM put: behaves like selling the future.", "", [(_Z, "CE", S_, 1, 0), (_Z, "PE", B_, 1, 0)]),
+    "risk_reversal":   ("Risk reversal", "Bearish", "Buy an OTM put funded by selling an OTM call.", "g", [(lambda g, w: g, "CE", S_, 1, 0), (lambda g, w: -g, "PE", B_, 1, 0)]),
+    "bear_butterfly":  ("Bear butterfly", "Bearish", "A put butterfly placed below the market: best if it falls to the middle strike.", "gw", [(lambda g, w: -g, "PE", B_, 1, 0), (lambda g, w: -g - w, "PE", S_, 2, 0), (lambda g, w: -g - 2 * w, "PE", B_, 1, 0)]),
+    "bear_condor":     ("Bear condor", "Bearish", "A put condor placed below the market: profits in a band below the price.", "gw", [(lambda g, w: -g, "PE", B_, 1, 0), (lambda g, w: -g - w, "PE", S_, 1, 0), (lambda g, w: -g - 2 * w, "PE", S_, 1, 0), (lambda g, w: -g - 3 * w, "PE", B_, 1, 0)]),
+    "long_put_calendar": ("Long calendar with puts", "Bearish", "Sell a near-expiry OTM put, buy the same strike in the next expiry.", "g", [(lambda g, w: -g, "PE", S_, 1, 0), (lambda g, w: -g, "PE", B_, 1, 1)]),
+    "short_futures":   ("Short futures", "Bearish", "Sell the nearest future.", "", [(None, "FUT", S_, 1, 0)]),
+    "protective_call": ("Protective call (short future + call)", "Bearish", "Sell the future and buy an ATM call as insurance.", "", [(None, "FUT", S_, 1, 0), (_Z, "CE", B_, 1, 0)]),
+    "covered_put":     ("Covered put (short future + put)", "Bearish", "Sell the future, sell an OTM put to earn premium.", "g", [(None, "FUT", S_, 1, 0), (lambda g, w: -g, "PE", S_, 1, 0)]),
+    # ── neutral (range-bound, premium selling) ──
+    "short_straddle":  ("Short straddle", "Neutral", "Sell ATM call + put. Most premium; unlimited risk on a big move.", "", [(_Z, "CE", S_, 1, 0), (_Z, "PE", S_, 1, 0)]),
+    "short_strangle":  ("Short strangle", "Neutral", "Sell OTM call + put. Profits if the market stays between them.", "g", [(lambda g, w: g, "CE", S_, 1, 0), (lambda g, w: -g, "PE", S_, 1, 0)]),
+    "iron_condor":     ("Iron condor", "Neutral", "Short strangle with protective wings: limited profit, limited loss.", "gw", [(lambda g, w: g, "CE", S_, 1, 0), (lambda g, w: g + w, "CE", B_, 1, 0), (lambda g, w: -g, "PE", S_, 1, 0), (lambda g, w: -g - w, "PE", B_, 1, 0)]),
+    "iron_butterfly":  ("Iron butterfly", "Neutral", "Short straddle with protective wings: more premium than a condor, narrower zone.", "w", [(_Z, "CE", S_, 1, 0), (_Z, "PE", S_, 1, 0), (lambda g, w: w, "CE", B_, 1, 0), (lambda g, w: -w, "PE", B_, 1, 0)]),
+    "call_butterfly":  ("Long call butterfly", "Neutral", "Buy 1 lower call, sell 2 ATM calls, buy 1 higher call. Cheap; best if it pins the middle.", "w", [(lambda g, w: -w, "CE", B_, 1, 0), (_Z, "CE", S_, 2, 0), (lambda g, w: w, "CE", B_, 1, 0)]),
+    "put_butterfly":   ("Long put butterfly", "Neutral", "Buy 1 higher put, sell 2 ATM puts, buy 1 lower put.", "w", [(lambda g, w: w, "PE", B_, 1, 0), (_Z, "PE", S_, 2, 0), (lambda g, w: -w, "PE", B_, 1, 0)]),
+    "broken_wing_call_butterfly": ("Broken-wing call butterfly", "Neutral", "A call butterfly with a wider upper wing: little or no cost, risk on one side.", "w", [(_Z, "CE", B_, 1, 0), (lambda g, w: w, "CE", S_, 2, 0), (lambda g, w: 3 * w, "CE", B_, 1, 0)]),
+    "broken_wing_put_butterfly": ("Broken-wing put butterfly", "Neutral", "A put butterfly with a wider lower wing.", "w", [(_Z, "PE", B_, 1, 0), (lambda g, w: -w, "PE", S_, 2, 0), (lambda g, w: -3 * w, "PE", B_, 1, 0)]),
+    "batman":          ("Batman", "Neutral", "Call ratio spread above + put ratio spread below (two 'bat ears' of profit).", "gw", [(lambda g, w: g, "CE", B_, 1, 0), (lambda g, w: g + w, "CE", S_, 2, 0), (lambda g, w: -g, "PE", B_, 1, 0), (lambda g, w: -g - w, "PE", S_, 2, 0)]),
+    "double_plateau":  ("Double plateau", "Neutral", "Bull condor above + bear condor below: two flat profit zones.", "gw", [(lambda g, w: g, "CE", B_, 1, 0), (lambda g, w: g + w, "CE", S_, 1, 0), (lambda g, w: g + 2 * w, "CE", S_, 1, 0), (lambda g, w: g + 3 * w, "CE", B_, 1, 0), (lambda g, w: -g, "PE", B_, 1, 0), (lambda g, w: -g - w, "PE", S_, 1, 0), (lambda g, w: -g - 2 * w, "PE", S_, 1, 0), (lambda g, w: -g - 3 * w, "PE", B_, 1, 0)]),
+    "jade_lizard":     ("Jade lizard", "Neutral", "Sell an OTM put + a call spread above. No upside risk if the credit exceeds the spread width.", "gw", [(lambda g, w: -g, "PE", S_, 1, 0), (lambda g, w: g, "CE", S_, 1, 0), (lambda g, w: g + w, "CE", B_, 1, 0)]),
+    "reverse_jade_lizard": ("Reverse jade lizard", "Neutral", "Sell an OTM call + a put spread below.", "gw", [(lambda g, w: g, "CE", S_, 1, 0), (lambda g, w: -g, "PE", S_, 1, 0), (lambda g, w: -g - w, "PE", B_, 1, 0)]),
+    "call_ratio_spread": ("Call ratio spread", "Neutral", "Buy 1 ATM call, sell 2 higher calls. Profits on a mild rise; risk on a sharp one.", "w", [(_Z, "CE", B_, 1, 0), (lambda g, w: w, "CE", S_, 2, 0)]),
+    "put_ratio_spread": ("Put ratio spread", "Neutral", "Buy 1 ATM put, sell 2 lower puts. Profits on a mild fall; risk on a sharp one.", "w", [(_Z, "PE", B_, 1, 0), (lambda g, w: -w, "PE", S_, 2, 0)]),
+    "double_calendar": ("Double calendar", "Neutral", "Call calendar above + put calendar below: earns from the near expiry decaying faster.", "g", [(lambda g, w: g, "CE", S_, 1, 0), (lambda g, w: g, "CE", B_, 1, 1), (lambda g, w: -g, "PE", S_, 1, 0), (lambda g, w: -g, "PE", B_, 1, 1)]),
+    # ── big move expected (volatility) ──
+    "long_straddle":   ("Long straddle", "Big move", "Buy ATM call + put. Gains on a big move either way.", "", [(_Z, "CE", B_, 1, 0), (_Z, "PE", B_, 1, 0)]),
+    "long_strangle":   ("Long strangle", "Big move", "Buy OTM call + put. Cheaper than a straddle; needs a bigger move.", "g", [(lambda g, w: g, "CE", B_, 1, 0), (lambda g, w: -g, "PE", B_, 1, 0)]),
+    "reverse_iron_condor": ("Long (reverse) iron condor", "Big move", "Buy an OTM strangle, sell further wings: limited-risk bet on a breakout.", "gw", [(lambda g, w: g, "CE", B_, 1, 0), (lambda g, w: g + w, "CE", S_, 1, 0), (lambda g, w: -g, "PE", B_, 1, 0), (lambda g, w: -g - w, "PE", S_, 1, 0)]),
+    "reverse_iron_butterfly": ("Long (reverse) iron butterfly", "Big move", "Buy the ATM straddle, sell wings: cheaper long straddle with capped profit.", "w", [(_Z, "CE", B_, 1, 0), (_Z, "PE", B_, 1, 0), (lambda g, w: w, "CE", S_, 1, 0), (lambda g, w: -w, "PE", S_, 1, 0)]),
+    "short_call_butterfly": ("Short call butterfly", "Big move", "Sell 1 lower call, buy 2 ATM calls, sell 1 higher call.", "w", [(lambda g, w: -w, "CE", S_, 1, 0), (_Z, "CE", B_, 2, 0), (lambda g, w: w, "CE", S_, 1, 0)]),
+    "short_put_butterfly": ("Short put butterfly", "Big move", "Sell 1 higher put, buy 2 ATM puts, sell 1 lower put.", "w", [(lambda g, w: w, "PE", S_, 1, 0), (_Z, "PE", B_, 2, 0), (lambda g, w: -w, "PE", S_, 1, 0)]),
+    "strip":           ("Strip", "Big move", "Buy 1 ATM call + 2 ATM puts: big move expected, more likely down.", "", [(_Z, "CE", B_, 1, 0), (_Z, "PE", B_, 2, 0)]),
+    "strap":           ("Strap", "Big move", "Buy 2 ATM calls + 1 ATM put: big move expected, more likely up.", "", [(_Z, "CE", B_, 2, 0), (_Z, "PE", B_, 1, 0)]),
 }
+TEMPLATES = {k: v[0] for k, v in STRATEGIES.items()}
+
+
+def strategy_list():
+    return [{"key": k, "name": v[0], "group": v[1], "about": v[2], "uses": v[3],
+             "calendar": any(l[4] for l in v[4]), "futures": any(l[1] == "FUT" for l in v[4]),
+             "legs": len(v[4])} for k, v in STRATEGIES.items()]
 
 
 def build(und, expiry, template, lots=1, gap=2, width=2):
-    """Legs for a template: gap = strikes from ATM for the short/OTM legs, width = wing distance in strikes."""
-    if template not in TEMPLATES:
+    """Legs for a strategy: gap = strikes from ATM for the OTM legs, width = distance between legs, in strikes."""
+    if template not in STRATEGIES:
         raise PaperError("Unknown strategy.")
     und = und.upper()
+    exps = angel.expiries(und)
+    if expiry not in exps:
+        expiry = exps[0] if exps else expiry
     cons = angel.chain_contracts(und, expiry)
     strikes = sorted(cons)
     sq = spot_quote(und)
     if not strikes or not sq:
         raise PaperError("No live price for %s right now." % und)
     i = strikes.index(min(strikes, key=lambda k: abs(k - sq["ltp"])))
-    at = lambda j, t: cons[strikes[max(0, min(len(strikes) - 1, j))]].get(t)
+    atm = strikes[i]
     lots, gap, width = max(1, int(lots)), max(0, int(gap)), max(1, int(width))
-    S, B = "SELL", "BUY"
-    spec = {
-        "long_straddle": [(i, "CE", B), (i, "PE", B)], "short_straddle": [(i, "CE", S), (i, "PE", S)],
-        "long_strangle": [(i + gap, "CE", B), (i - gap, "PE", B)], "short_strangle": [(i + gap, "CE", S), (i - gap, "PE", S)],
-        "iron_condor": [(i + gap, "CE", S), (i + gap + width, "CE", B), (i - gap, "PE", S), (i - gap - width, "PE", B)],
-        "bull_call_spread": [(i, "CE", B), (i + width, "CE", S)], "bear_put_spread": [(i, "PE", B), (i - width, "PE", S)],
-    }[template]
+    spec = STRATEGIES[template][4]
+    later = [e for e in exps if e > expiry]
+    fut = angel.futures(und)
     legs = []
-    for j, t, side in spec:
-        c = at(j, t)
+    for off, kind, side, ratio, ex in spec:
+        if kind == "FUT":
+            if not fut:
+                raise PaperError("No futures contract listed for %s." % und)
+            c = fut[0]
+        else:
+            if ex == 0:
+                j = i + off(gap, width)
+                if j < 0 or j >= len(strikes):
+                    raise PaperError("A strike needed for this strategy isn't listed; try a smaller 'strikes from ATM' or wing width.")
+                c = cons[strikes[j]].get(kind)
+            else:
+                if not later:
+                    raise PaperError("This strategy needs the next expiry too, and none is listed after %s." % expiry)
+                want = strikes[i + off(gap, width)] if 0 <= i + off(gap, width) < len(strikes) else atm
+                nxt = angel.chain_contracts(und, later[0])
+                if not nxt:
+                    raise PaperError("No contracts listed for the next expiry.")
+                k = min(nxt, key=lambda x: abs(x - want))
+                c = nxt[k].get(kind)
         if not c:
-            raise PaperError("A strike needed for this strategy isn't listed; try a smaller gap or width.")
-        legs.append({"token": c[0], "side": side, "lots": lots})
+            raise PaperError("A contract needed for this strategy isn't listed; try different settings.")
+        legs.append({"token": c[0], "side": side, "lots": lots * ratio})
     return legs
 
 
@@ -851,21 +930,75 @@ def preview(legs, und=None):
             "payoff": payoff(pos, spot) if spot else None}
 
 
-def payoff(pos, spot):
-    """P&L at expiry over a price range: max profit / loss (or unlimited), breakevens, curve points."""
+# ── Black-Scholes, only to value a later-expiry leg at the nearer expiry (calendar spreads) ──
+RATE = 0.065
+
+
+def _ncdf(x):
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+
+def bs_price(kind, S, K, T, vol, r=RATE):
+    if T <= 0 or vol <= 0:
+        return _intr(kind, K, S)
+    if S <= 0:
+        return 0.0 if kind == "CE" else K * math.exp(-r * T)
+    d1 = (math.log(S / K) + (r + vol * vol / 2) * T) / (vol * math.sqrt(T))
+    d2 = d1 - vol * math.sqrt(T)
+    if kind == "CE":
+        return S * _ncdf(d1) - K * math.exp(-r * T) * _ncdf(d2)
+    return K * math.exp(-r * T) * _ncdf(-d2) - S * _ncdf(-d1)
+
+
+def implied_vol(kind, price, S, K, T, r=RATE):
+    lo, hi = 0.01, 3.0
+    if price <= _intr(kind, K, S) + 1e-6 or T <= 0:
+        return 0.15
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if bs_price(kind, S, K, T, mid, r) > price:
+            hi = mid
+        else:
+            lo = mid
+    return (lo + hi) / 2
+
+
+def payoff(pos, spot, today=None):
+    """P&L at the nearest expiry over a price range: max profit / loss (or unlimited), breakevens, curve.
+    Legs expiring later (calendars) are valued with Black-Scholes at their own implied volatility."""
+    today = today or now_ist().date()
+    opt_exps = sorted({p["expiry"] for p in pos if p["kind"] != "FUT"})
+    first = opt_exps[0] if opt_exps else None
+    yrs = lambda e: max(0.0, (dt.date.fromisoformat(e) - today).days) / 365.0
+    later = {}
+    for p in pos:
+        if p["kind"] != "FUT" and first and p["expiry"] > first:
+            T_now = max(yrs(p["expiry"]), 1 / 365)
+            iv = implied_vol(p["kind"], p["avg"], spot, p["strike"], T_now)
+            later[id(p)] = (yrs(p["expiry"]) - yrs(first), iv)
     lo, hi = spot * 0.6, spot * 1.4
     strikes = sorted({p["strike"] for p in pos if p["strike"]})
-    grid = sorted(set([lo + (hi - lo) * i / 200 for i in range(201)] + [k for k in strikes if lo <= k <= hi]))
+    # prices can't go below zero, so the downside is checked all the way to 0 (a finite worst case);
+    # "unlimited" can only come from the upside, where the line still slopes at the right edge
+    low_tail = [spot * f for f in (0.0, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5)]
+    grid = sorted(set(low_tail + [lo + (hi - lo) * i / 200 for i in range(201)] + [k for k in strikes if 0 < k <= hi]))
     def pl(S):
         v = 0.0
         for p in pos:
-            end = S if p["kind"] == "FUT" else _intr(p["kind"], p["strike"], S)
+            if p["kind"] == "FUT":
+                end = S
+            elif id(p) in later:
+                T, iv = later[id(p)]
+                end = bs_price(p["kind"], S, p["strike"], T, iv)
+            else:
+                end = _intr(p["kind"], p["strike"], S)
             v += p["qty"] * (end - p["avg"])
         return v
     vals = [pl(S) for S in grid]
-    slope_lo = vals[1] - vals[0]
     slope_hi = vals[-1] - vals[-2]
+    tol = 1e-6 if not later else max(1.0, 1e-4 * max(abs(x) for x in vals))   # calendars flatten out slowly
     mx, mn = max(vals), min(vals)
+    zero_edge = lambda v: abs(vals[0] - v) < 1e-6 and abs(vals[1] - vals[0]) > tol   # extreme reached only at price 0
     be = []
     for i in range(1, len(grid)):
         a, b = vals[i - 1], vals[i]
@@ -877,10 +1010,11 @@ def payoff(pos, spot):
     span = max(max(abs(x - spot) for x in pts) * 1.6, spot * 0.04)
     clo, chi = max(lo, spot - span), min(hi, spot + span)
     cg = sorted(set([clo + (chi - clo) * i / 80 for i in range(81)] + [k for k in strikes if clo <= k <= chi]))
-    return {"max_profit": None if (slope_hi > 1e-6 or slope_lo < -1e-6) else round(mx, 2),
-            "max_loss": None if (slope_hi < -1e-6 or slope_lo > 1e-6) else round(mn, 2),
-            "breakevens": be, "at_spot": round(pl(spot), 2),
-            "curve": [[round(x, 2), round(pl(x), 2)] for x in cg]}
+    return {"max_profit": None if slope_hi > tol else round(mx, 2),
+            "max_loss": None if slope_hi < -tol else round(mn, 2),
+            "profit_at_zero": slope_hi <= tol and zero_edge(mx), "loss_at_zero": slope_hi >= -tol and zero_edge(mn),
+            "breakevens": [x for x in be if x > 0], "at_spot": round(pl(spot), 2), "at_date": first,
+            "calendar": bool(later), "curve": [[round(x, 2), round(pl(x), 2)] for x in cg]}
 
 
 # ── background: square-off + expiry for everyone ───────────────────────────

@@ -159,6 +159,11 @@ def p_close():
     return _wrap(go)
 
 
+@paper_bp.route("/api/paper/strategies")
+def p_strategies():
+    return jsonify({"items": paper.strategy_list()})
+
+
 @paper_bp.route("/api/paper/strategy", methods=["POST"])
 def p_strategy():
     u, err = _need_user()
