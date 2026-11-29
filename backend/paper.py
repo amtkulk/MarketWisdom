@@ -161,25 +161,71 @@ def margin_api(legs):
 
 # ── charges (Angel One brokerage + statutory, 2026) ────────────────────────
 
-def charges(seg, product, side, qty, px, kind=None):
+# Angel One's published rate card (angelone.in/exchange-transaction-charges), NSE.
+# "turnover" = quantity × price; for options it is the PREMIUM turnover.
+#   brokerage  Delivery / Intraday: the lower of ₹20 or 0.1% per executed order, minimum ₹5
+#              Futures / Options:   ₹20 per executed order
+#   STT        Delivery 0.1% buy & sell · Intraday 0.025% sell · Futures 0.05% sell · Options 0.15% sell
+#              (+ 0.15% of the settlement value when a bought option expires in the money)
+#   exchange   NSE transaction charges: equity 0.0030699% · futures 0.0018299% · options 0.0355299%, both sides
+#   SEBI       ₹10 per crore (0.0001%) both sides        IPFT  0.0000001% both sides
+#   stamp      buy side only: Delivery 0.015% · Intraday 0.003% · Futures 0.002% · Options 0.003%
+#   GST        18% on brokerage + exchange + SEBI + IPFT
+#   DP         ₹20 + GST per stock per day when Delivery shares are sold (CDSL + Angel), none otherwise
+# Angel's first-30-days free brokerage offer for new accounts is not applied.
+RATES = {
+    "CNC": {"stt_buy": 0.001, "stt_sell": 0.001, "exch": 0.000030699, "stamp": 0.00015},
+    "MIS": {"stt_buy": 0.0, "stt_sell": 0.00025, "exch": 0.000030699, "stamp": 0.00003},
+    "FUT": {"stt_buy": 0.0, "stt_sell": 0.0005, "exch": 0.000018299, "stamp": 0.00002},
+    "OPT": {"stt_buy": 0.0, "stt_sell": 0.0015, "exch": 0.000355299, "stamp": 0.00003},
+}
+SEBI_RATE, IPFT_RATE, GST_RATE = 0.000001, 0.000000001, 0.18
+DP_CHARGE = 20.0
+OPT_EXERCISE_STT = 0.0015
+CHARGE_PARTS = ("brokerage", "stt", "exchange", "sebi", "ipft", "stamp", "gst", "dp")
+
+
+def charge_breakdown(seg, product, side, qty, px, kind=None, dp=False):
+    """{brokerage, stt, exchange, sebi, ipft, stamp, gst, dp, total} for one executed order."""
     t = abs(qty) * px
     buy = side == "BUY"
     if seg == "EQ":
+        r = RATES["CNC" if product == "CNC" else "MIS"]
         brok = max(5.0, min(20.0, 0.001 * t))
-        exch = 0.0000297 * t
-        if product == "CNC":
-            stt, stamp = 0.001 * t, (0.00015 * t if buy else 0.0)
-        else:
-            stt, stamp = (0.0 if buy else 0.00025 * t), (0.00003 * t if buy else 0.0)
     else:
+        r = RATES["FUT" if kind == "FUT" else "OPT"]
         brok = 20.0
-        if kind == "FUT":
-            stt, exch, stamp = (0.0 if buy else 0.0005 * t), 0.0000173 * t, (0.00002 * t if buy else 0.0)
-        else:
-            stt, exch, stamp = (0.0 if buy else 0.0015 * t), 0.0003503 * t, (0.00003 * t if buy else 0.0)
-    sebi = 0.000001 * t
-    gst = 0.18 * (brok + exch + sebi)
-    return round(brok + stt + exch + stamp + sebi + gst, 2)
+    stt = (r["stt_buy"] if buy else r["stt_sell"]) * t
+    exch, sebi, ipft = r["exch"] * t, SEBI_RATE * t, IPFT_RATE * t
+    stamp = r["stamp"] * t if buy else 0.0
+    dpc = DP_CHARGE if (dp and seg == "EQ" and product == "CNC" and not buy) else 0.0
+    gst = GST_RATE * (brok + exch + sebi + ipft + dpc)
+    bd = {"brokerage": brok, "stt": stt, "exchange": exch, "sebi": sebi, "ipft": ipft, "stamp": stamp, "gst": gst, "dp": dpc}
+    bd = {k: round(v, 4) for k, v in bd.items()}
+    bd["total"] = round(sum(bd[k] for k in CHARGE_PARTS), 2)
+    return bd
+
+
+def charges(seg, product, side, qty, px, kind=None, dp=False):
+    return charge_breakdown(seg, product, side, qty, px, kind, dp)["total"]
+
+
+def _sum_bd(bds):
+    out = {k: 0.0 for k in CHARGE_PARTS}
+    for b in bds:
+        for k in CHARGE_PARTS:
+            out[k] += b.get(k, 0.0)
+    out = {k: round(v, 2) for k, v in out.items()}
+    out["total"] = round(sum(out[k] for k in CHARGE_PARTS), 2)
+    return out
+
+
+def _book_charges(acc, bd):
+    """Add one order's charges to the account totals (overall and by component)."""
+    acc["charges"] = round(acc.get("charges", 0.0) + bd["total"], 2)
+    tot = acc.setdefault("charges_by", {})
+    for k in CHARGE_PARTS:
+        tot[k] = round(tot.get(k, 0.0) + bd.get(k, 0.0), 2)
 
 
 # ── position maths ─────────────────────────────────────────────────────────
@@ -254,7 +300,11 @@ def place_equity(email, symbol, side, qty, product, name=""):
         pk = "%s|%s" % (symbol, product)
         pos = acc["positions"].get(pk) or {"key": pk, "symbol": symbol, "product": product, "qty": 0, "avg": 0.0,
                                           "realized": 0.0, "opened": n.strftime("%Y-%m-%d")}
-        ch = charges("EQ", product, side, qty, px)
+        today = n.strftime("%Y-%m-%d")
+        dp_days = acc.setdefault("dp_days", {})
+        dp = product == "CNC" and side == "SELL" and dp_days.get(symbol) != today     # DP once per stock per day
+        bd = charge_breakdown("EQ", product, side, qty, px, dp=dp)
+        ch = bd["total"]
         dq = qty if side == "BUY" else -qty
         if product == "CNC":
             if side == "BUY":
@@ -277,18 +327,21 @@ def place_equity(email, symbol, side, qty, product, name=""):
             blocked_after = _mis_blocked(acc)
             if abs(pos["qty"]) > before and cash_after - blocked_after < -1e-6:
                 acc["positions"] = load(email, "EQ")["positions"]          # undo
-                raise PaperError("Not enough margin: intraday needs 20%% of the value (₹{:,.2f}); you'd be short by ₹{:,.2f}."
+                raise PaperError("Not enough margin: intraday needs 20% of the value (₹{:,.2f}); you'd be short by ₹{:,.2f}."
                                  .format(abs(pos["qty"]) * px * MIS_MARGIN, blocked_after - cash_after))
             acc["cash"] = cash_after
         acc["realized"] = round(acc["realized"] + realized, 2)
-        acc["charges"] = round(acc["charges"] + ch, 2)
+        _book_charges(acc, bd)
+        if dp:
+            dp_days[symbol] = today
+            acc["dp_days"] = {k: v for k, v in dp_days.items() if v == today}
         acc["cash"] = round(acc["cash"], 2)
         if pos["qty"]:
             acc["positions"][pk] = pos
         else:
             acc["positions"].pop(pk, None)
         o = _order(acc, seg="EQ", symbol=symbol, side=side, qty=qty, price=round(px, 2), product=product,
-                   charges=ch, realized=round(realized, 2), source=(q or {}).get("source"))
+                   charges=ch, charges_detail=bd, realized=round(realized, 2), source=(q or {}).get("source"))
         save(acc)
         return o, acc
 
@@ -422,7 +475,7 @@ def place_fo(email, legs, strategy=None, name=""):
                 if sq:
                     spots[l["und"]] = sq["ltp"]
         positions = {k: dict(v) for k, v in acc["positions"].items()}
-        cash, realized_tot, ch_tot, fills, reduce_only = acc["cash"], 0.0, 0.0, [], True
+        cash, realized_tot, ch_tot, fills, reduce_only, bds = acc["cash"], 0.0, 0.0, [], True, []
         gid = uuid.uuid4().hex[:8] if len(rl) > 1 or strategy else None
         for l in rl:
             c = l["c"]
@@ -435,7 +488,9 @@ def place_fo(email, legs, strategy=None, name=""):
             if not before or (before > 0) == (dq > 0) or abs(dq) > abs(before):
                 reduce_only = False
             r = _apply(pos, dq, px)
-            ch = charges("FO", "NRML", l["side"], l["qty"], px, c[2])
+            bd = charge_breakdown("FO", "NRML", l["side"], l["qty"], px, c[2])
+            ch = bd["total"]
+            bds.append(bd)
             if c[2] == "FUT":
                 cash += r - ch
             else:
@@ -447,7 +502,7 @@ def place_fo(email, legs, strategy=None, name=""):
             realized_tot += r
             ch_tot += ch
             fills.append({"token": c[0], "tsym": c[1], "side": l["side"], "lots": l["lots"], "qty": l["qty"],
-                          "price": round(px, 2), "charges": ch, "realized": round(r, 2)})
+                          "price": round(px, 2), "charges": ch, "charges_detail": bd, "realized": round(r, 2)})
         open_pos = [p for p in positions.values() if p["qty"]]
         ltp = {t: (v.get("ltp") or 0) for t, v in q.items()}
         blocked, src = margin_required(open_pos, spots, ltp)
@@ -459,9 +514,10 @@ def place_fo(email, legs, strategy=None, name=""):
         acc["positions"] = {p["key"]: p for p in open_pos}
         acc["cash"] = round(cash, 2)
         acc["realized"] = round(acc["realized"] + realized_tot, 2)
-        acc["charges"] = round(acc["charges"] + ch_tot, 2)
+        tot_bd = _sum_bd(bds)
+        _book_charges(acc, tot_bd)
         acc["blocked"], acc["blocked_at"], acc["margin_src"] = blocked, time.time(), src
-        o = _order(acc, seg="FO", strategy=strategy, group=gid, legs=fills, charges=round(ch_tot, 2),
+        o = _order(acc, seg="FO", strategy=strategy, group=gid, legs=fills, charges=tot_bd["total"], charges_detail=tot_bd,
                    realized=round(realized_tot, 2), margin_after=blocked, margin_src=src)
         save(acc)
         return o, acc
@@ -492,14 +548,15 @@ def sweep(acc, n=None):
                 px = (q.get(p["symbol"]) or {}).get("ltp") or p.get("last") or p["avg"]
                 side = "SELL" if p["qty"] > 0 else "BUY"
                 qty = abs(p["qty"])
-                ch = charges("EQ", "MIS", side, qty, px)
+                bd = charge_breakdown("EQ", "MIS", side, qty, px)
+                ch = bd["total"]
                 r = _apply(p, -p["qty"], px)
                 acc["cash"] = round(acc["cash"] + r - ch, 2)
                 acc["realized"] = round(acc["realized"] + r, 2)
-                acc["charges"] = round(acc["charges"] + ch, 2)
+                _book_charges(acc, bd)
                 acc["positions"].pop(p["key"], None)
                 _order(acc, seg="EQ", symbol=p["symbol"], side=side, qty=qty, price=round(px, 2), product="MIS",
-                       charges=ch, realized=round(r, 2), note="Auto square-off (intraday, 3:20 PM)")
+                       charges=ch, charges_detail=bd, realized=round(r, 2), note="Auto square-off (intraday, 3:20 PM)")
                 changed = True
     else:
         today = n.date().isoformat()
@@ -525,13 +582,20 @@ def sweep(acc, n=None):
                     val = s if p["kind"] == "FUT" else _intr(p["kind"], p["strike"], s)
                 q0 = p["qty"]
                 r = _apply(p, -q0, val)
+                # STT on exercise: a bought option that expires in the money pays 0.15% of its settlement value
+                bd = {k: 0.0 for k in CHARGE_PARTS}
+                if p["kind"] != "FUT" and q0 > 0 and val > 0:
+                    bd["stt"] = round(OPT_EXERCISE_STT * q0 * val, 2)
+                bd["total"] = round(bd["stt"], 2)
                 # futures: the profit or loss is paid; options: a long receives qty × value, a short pays it
-                acc["cash"] = round(acc["cash"] + (r if p["kind"] == "FUT" else q0 * val), 2)
+                acc["cash"] = round(acc["cash"] + (r if p["kind"] == "FUT" else q0 * val) - bd["total"], 2)
                 acc["realized"] = round(acc["realized"] + r, 2)
+                _book_charges(acc, bd)
                 acc["positions"].pop(p["key"], None)
                 _order(acc, seg="FO", legs=[{"token": p["token"], "tsym": p["tsym"], "side": "EXPIRY", "qty": 0,
                                              "price": round(val, 2), "realized": round(r, 2)}],
-                       charges=0.0, realized=round(r, 2), note="Expiry settlement at %s" % ("intrinsic value" if p["kind"] != "FUT" else "spot close"))
+                       charges=bd["total"], charges_detail=bd, realized=round(r, 2),
+                       note="Expiry settlement at %s" % ("intrinsic value" + (" (STT on exercise 0.15%)" if bd["stt"] else "") if p["kind"] != "FUT" else "spot close"))
                 changed = True
             if changed:
                 acc["blocked_at"] = 0
@@ -618,7 +682,7 @@ def _fo_summary(acc):
 def _common(acc, d):
     pend = [r for r in requests_list() if r["email"] == acc["email"] and r["seg"] == acc["seg"] and r["status"] == "pending"]
     d.update({"seg": acc["seg"], "capital": acc["capital"], "cash": round(acc["cash"], 2), "realized": acc["realized"],
-              "charges": acc["charges"], "refills": acc["refills"], "created": acc["created"],
+              "charges": acc["charges"], "charges_by": acc.get("charges_by") or {}, "refills": acc["refills"], "created": acc["created"],
               "total_pnl": round(d["account_value"] - acc["capital"], 2),
               "orders": list(reversed(acc["orders"][-60:])), "market_open": market_open(),
               "can_request": d["available"] < acc["capital"] * REFILL_BELOW and not pend,
@@ -674,7 +738,7 @@ def reset(email, seg, by):
         acc["capital"] = CAPITAL[seg]
         acc["blocked"] = 0.0
         acc["refills"] = acc.get("refills", 0) + 1
-        acc["realized"], acc["charges"] = 0.0, 0.0
+        acc["realized"], acc["charges"], acc["charges_by"] = 0.0, 0.0, {}
         _order(acc, seg=seg, note="Fresh start approved by admin: ₹{:,.0f} (refill #{}, {} open position(s) closed)".format(
             CAPITAL[seg], acc["refills"], closed), charges=0.0, realized=0.0)
         save(acc)
@@ -779,9 +843,12 @@ def preview(legs, und=None):
         p["qty"], p["avg"] = sign * l["qty"], px
         pos.append(p)
     m, src = margin_required(pos, {und: spot} if spot else {}, {c["token"]: c["price"] for c in out})
-    ch = sum(charges("FO", "NRML", o["side"], o["qty"], o["price"], o["kind"]) for o in out)
+    entry = _sum_bd([charge_breakdown("FO", "NRML", o["side"], o["qty"], o["price"], o["kind"]) for o in out])
+    exit_ = _sum_bd([charge_breakdown("FO", "NRML", "SELL" if o["side"] == "BUY" else "BUY", o["qty"], o["price"], o["kind"]) for o in out])
+    ch = entry["total"]
     return {"legs": out, "spot": spot, "net_premium": round(net, 2), "margin": m, "margin_src": src,
-            "charges": round(ch, 2), "payoff": payoff(pos, spot) if spot else None}
+            "charges": round(ch, 2), "charges_detail": entry, "charges_exit": exit_["total"],
+            "payoff": payoff(pos, spot) if spot else None}
 
 
 def payoff(pos, spot):

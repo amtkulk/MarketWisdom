@@ -25,19 +25,46 @@ const Paper = {
         if (!res.ok) { const err = new Error(d.error || ('Server error ' + res.status)); err.status = res.status; throw err; }
         return d;
     },
-    charges(seg, product, side, qty, px, kind) {           // same formula as the server (estimate for the order pad)
+    // Angel One's rate card, same numbers as the server (backend/paper.py RATES) — used for the order-pad estimate.
+    RATES: { CNC: [0.001, 0.001, 0.000030699, 0.00015], MIS: [0, 0.00025, 0.000030699, 0.00003], FUT: [0, 0.0005, 0.000018299, 0.00002], OPT: [0, 0.0015, 0.000355299, 0.00003] },
+    chargeParts(seg, product, side, qty, px, kind, dp) {
         const t = Math.abs(qty) * px, buy = side === 'BUY';
-        let brok, stt, exch, stamp;
-        if (seg === 'EQ') {
-            brok = Math.max(5, Math.min(20, 0.001 * t)); exch = 0.0000297 * t;
-            if (product === 'CNC') { stt = 0.001 * t; stamp = buy ? 0.00015 * t : 0; } else { stt = buy ? 0 : 0.00025 * t; stamp = buy ? 0.00003 * t : 0; }
-        } else {
-            brok = 20;
-            if (kind === 'FUT') { stt = buy ? 0 : 0.0005 * t; exch = 0.0000173 * t; stamp = buy ? 0.00002 * t : 0; }
-            else { stt = buy ? 0 : 0.0015 * t; exch = 0.0003503 * t; stamp = buy ? 0.00003 * t : 0; }
-        }
-        const sebi = 0.000001 * t;
-        return brok + stt + exch + stamp + sebi + 0.18 * (brok + exch + sebi);
+        const r = this.RATES[seg === 'EQ' ? (product === 'CNC' ? 'CNC' : 'MIS') : (kind === 'FUT' ? 'FUT' : 'OPT')];
+        const b = { brokerage: seg === 'EQ' ? Math.max(5, Math.min(20, 0.001 * t)) : 20, stt: (buy ? r[0] : r[1]) * t, exchange: r[2] * t,
+                    sebi: 0.000001 * t, ipft: 0.000000001 * t, stamp: buy ? r[3] * t : 0, dp: (dp && seg === 'EQ' && product === 'CNC' && !buy) ? 20 : 0 };
+        b.gst = 0.18 * (b.brokerage + b.exchange + b.sebi + b.ipft + b.dp);
+        b.total = b.brokerage + b.stt + b.exchange + b.sebi + b.ipft + b.stamp + b.gst + b.dp;
+        return b;
+    },
+    charges(seg, product, side, qty, px, kind, dp) { return this.chargeParts(seg, product, side, qty, px, kind, dp).total; },
+    bdLine(b) {
+        if (!b) return '';
+        const L = [['brokerage', 'brokerage'], ['stt', 'STT'], ['exchange', 'exchange'], ['stamp', 'stamp duty'], ['gst', 'GST'], ['dp', 'DP'], ['sebi', 'SEBI']];
+        const ex = (b.exchange || 0) + (b.ipft || 0);
+        return L.map(([k, n]) => { const v = k === 'exchange' ? ex : (b[k] || 0); return v >= 0.005 ? n + ' ' + this.rs(v) : ''; }).filter(Boolean).join(' · ');
+    },
+    rateCard(seg) {
+        const th = 'padding:6px 8px;font-size:10.5px;color:var(--text-secondary);text-transform:uppercase;text-align:left;white-space:nowrap';
+        const td = 'padding:6px 8px;border-top:1px solid rgba(15,23,42,0.06);vertical-align:top';
+        const cols = seg === 'EQ' ? ['Delivery', 'Intraday'] : ['Futures', 'Options'];
+        const rows = seg === 'EQ' ? [
+            ['Brokerage', 'Lower of ₹20 or 0.1% per executed order, min ₹5', 'Lower of ₹20 or 0.1% per executed order, min ₹5'],
+            ['STT', '0.1% on buy and sell', '0.025% on sell'],
+            ['Exchange (NSE)', '0.0030699% buy and sell', '0.0030699% buy and sell'],
+            ['Stamp duty', '0.015% on buy', '0.003% on buy'],
+            ['SEBI fee', '₹10 per crore', '₹10 per crore'],
+            ['DP charge', '₹20 + GST per stock per day you sell', 'None'],
+            ['GST', '18% on brokerage + exchange + SEBI (+ DP)', '18% on brokerage + exchange + SEBI']]
+          : [['Brokerage', '₹20 per executed order (each leg)', '₹20 per executed order (each leg)'],
+            ['STT', '0.05% on sell', '0.15% of premium on sell; 0.15% of value if a bought option expires in the money'],
+            ['Exchange (NSE)', '0.0018299% buy and sell', '0.0355299% of premium, buy and sell'],
+            ['Stamp duty', '0.002% on buy', '0.003% of premium on buy'],
+            ['SEBI fee', '₹10 per crore', '₹10 per crore'],
+            ['GST', '18% on brokerage + exchange + SEBI', '18% on brokerage + exchange + SEBI']];
+        return '<details class="card" style="margin-bottom:12px"><summary style="cursor:pointer;font-weight:800;color:var(--text-primary);font-size:13.5px">🧮 How charges are calculated (Angel One rate card)</summary>'
+            + '<div style="overflow-x:auto;margin-top:8px"><table style="width:100%;border-collapse:collapse;font-size:12.5px;min-width:480px"><thead><tr><th style="' + th + '"></th><th style="' + th + '">' + cols[0] + '</th><th style="' + th + '">' + cols[1] + '</th></tr></thead><tbody>'
+            + rows.map(r => '<tr><td style="' + td + ';font-weight:700;white-space:nowrap">' + r[0] + '</td><td style="' + td + '">' + r[1] + '</td><td style="' + td + '">' + r[2] + '</td></tr>').join('')
+            + '</tbody></table></div><div style="font-size:11.5px;color:var(--text-secondary);margin-top:6px;line-height:1.6">From angelone.in/exchange-transaction-charges (2026 STT rates). Every fill is charged this way and itemised in your order history. Angel\'s first-30-days free brokerage for new accounts isn\'t applied.</div></details>';
     },
     every(ms, fn) { const id = setInterval(() => { if (!document.getElementById('pt-root')) { this.stop(); return; } if (!document.hidden) fn(); }, ms); this.timers.push(id); },
     stop() { this.timers.forEach(clearInterval); this.timers = []; },
@@ -63,7 +90,7 @@ const Paper = {
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px" id="pt-tabs"></div>
             <div id="pt-toast"></div>
             <div id="pt-body"><div style="text-align:center;padding:40px"><span class="spinner"></span></div></div>
-            <div style="margin-top:18px;font-size:11.5px;line-height:1.7;color:var(--text-secondary);text-align:center">Practice only: fake money, no real orders. Fills use the live best bid/ask; charges are estimated at Angel One brokerage plus 2026 STT, exchange, SEBI, stamp duty and GST (DP charges not included). F&O margin comes from Angel One's margin calculator for your whole position. Not investment advice.</div>
+            <div style="margin-top:18px;font-size:11.5px;line-height:1.7;color:var(--text-secondary);text-align:center">Practice only: fake money, no real orders. Fills use the live best bid/ask; charges follow Angel One's rate card (brokerage, 2026 STT, exchange, SEBI, stamp duty, GST and DP charges). F&O margin comes from Angel One's margin calculator for your whole position. Not investment advice.</div>
             </div>`;
         this.loadStatus().then(() => this.paintTabs());
         this.paintTabs();
@@ -91,7 +118,7 @@ const Paper = {
         this.stop();
         const b = document.getElementById('pt-body'); if (!b) return;
         if (this.tab === 'ADMIN') return this.showAdmin(b);
-        b.innerHTML = '<div id="pt-summary"></div>' + (this.tab === 'EQ' ? this.eqPadHtml() : this.foPadHtml()) + '<div id="pt-pos"></div><div id="pt-orders"></div>';
+        b.innerHTML = '<div id="pt-summary"></div>' + (this.tab === 'EQ' ? this.eqPadHtml() : this.foPadHtml()) + '<div id="pt-pos"></div><div id="pt-orders"></div>' + this.rateCard(this.tab);
         if (this.tab === 'EQ') this.wireEq(); else this.wireFo();
         this.loadAccount();
         this.every(this.tab === 'EQ' ? 6000 : 8000, () => this.loadAccount(true));
@@ -118,7 +145,7 @@ const Paper = {
             + tile('Total P&L', this.pnl(d.total_pnl), (d.total_pnl / d.capital * 100).toFixed(2) + '% · realised ' + this.rs(d.realized))
             + (eq ? tile('Holdings', this.rs(d.holdings_value), 'invested ' + this.rs(d.invested) + (d.blocked ? ' · intraday margin ' + this.rs(d.blocked) : ''))
                   : tile('Margin blocked', this.rs(d.blocked), this.e(d.margin_src && d.blocked ? d.margin_src : 'for sold options and futures')))
-            + tile('Charges paid', this.rs(d.charges), 'brokerage + taxes')
+            + tile('Charges paid', this.rs(d.charges), d.charges_by && d.charges ? this.bdLine(d.charges_by) : 'brokerage + taxes')
             + '</div>';
         if (d.pending_request) {
             h += '<div class="card" style="padding:10px 14px;margin-bottom:12px;font-size:13px;border-left:4px solid var(--yellow);background:rgba(234,179,8,0.06)">⏳ Your request for a fresh ' + this.lakh(d.capital) + ' (sent ' + this.e(d.pending_request.at) + ') is waiting for admin approval.</div>';
@@ -209,7 +236,8 @@ const Paper = {
         if (q.error) { el.innerHTML = '<span style="color:var(--red)">' + this.e(q.error) + '</span>'; return; }
         const qty = parseInt((document.getElementById('pt-qty') || {}).value) || 1;
         const buyPx = q.ask || q.ltp, sellPx = q.bid || q.ltp;
-        const chB = this.charges('EQ', this.product, 'BUY', qty, buyPx), val = qty * buyPx;
+        const bB = this.chargeParts('EQ', this.product, 'BUY', qty, buyPx), chB = bB.total, val = qty * buyPx;
+        const bS = this.chargeParts('EQ', this.product, 'SELL', qty, sellPx, null, this.product === 'CNC');
         const need = this.product === 'CNC' ? val + chB : val * 0.2 + chB;
         const av = (this.acct.EQ || {}).available;
         el.innerHTML = '<div style="display:flex;gap:16px;flex-wrap:wrap;align-items:baseline">'
@@ -217,7 +245,9 @@ const Paper = {
             + (q.bid || q.ask ? '<span>bid ' + this.rs(q.bid) + ' · ask ' + this.rs(q.ask) + '</span>' : '')
             + '<span>Buy ' + this.n(qty, 0) + ' ≈ ' + this.rs(val) + ' + ' + this.rs(chB) + ' charges → needs <b style="color:var(--text-primary)">' + this.rs(need) + '</b>' + (this.product === 'MIS' ? ' (20% margin)' : '') + '</span>'
             + (av !== undefined ? '<span>available ' + this.rs(av) + (need > av ? ' <b style="color:var(--red)">· not enough</b>' : '') + '</span>' : '')
-            + '<span style="font-size:11px">' + this.e(q.source || '') + '</span></div>';
+            + '<span style="font-size:11px">' + this.e(q.source || '') + '</span></div>'
+            + '<div style="font-size:11.5px;margin-top:4px">Buy charges ' + this.rs(chB) + ': ' + this.bdLine(bB) + '</div>'
+            + '<div style="font-size:11.5px">Selling ' + this.n(qty, 0) + ' later ≈ ' + this.rs(bS.total) + ': ' + this.bdLine(bS) + ' · round trip ≈ <b>' + this.rs(chB + bS.total) + '</b></div>';
     },
 
     async placeEq(side) {
@@ -380,9 +410,10 @@ const Paper = {
                + box('Max profit', po.max_profit === null ? '<span style="color:var(--green)">Unlimited</span>' : this.pnl(po.max_profit))
                + box('Max loss', po.max_loss === null ? '<span style="color:var(--red)">Unlimited</span>' : this.pnl(po.max_loss))
                + box('Breakeven' + (po.breakevens.length > 1 ? 's' : ''), po.breakevens.length ? po.breakevens.map(x => this.n(x, 0)).join(' / ') : '—')
-               + box('Charges', this.rs(pv.charges), 'entry only')
+               + box('Charges', this.rs(pv.charges), 'to enter · exit ≈ ' + this.rs(pv.charges_exit))
                + (av !== undefined ? box('Available', this.rs(av), (pv.margin + Math.max(0, -pv.net_premium) > av) ? '<b style="color:var(--red)">not enough</b>' : '') : '')
-               + '</div><div id="pt-payoff" style="margin-top:8px"></div>';
+               + '</div>' + (pv.charges_detail ? '<div style="font-size:11.5px;color:var(--text-secondary);margin-top:6px">Entry charges: ' + this.bdLine(pv.charges_detail) + '</div>' : '')
+               + '<div id="pt-payoff" style="margin-top:8px"></div>';
         } else h += '<div style="font-size:12px;color:var(--text-secondary);margin-top:8px"><span class="spinner"></span> Working out margin and payoff…</div>';
         h += '<div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap"><button id="pt-place" class="btn" style="padding:10px 22px;font-size:14px;font-weight:800">Place basket (' + this.basket.length + ' leg' + (this.basket.length > 1 ? 's' : '') + ')</button><span style="font-size:11.5px;color:var(--text-secondary);align-self:center">All legs fill together at the live bid/ask, or none do.</span></div></div>';
         el.innerHTML = h;
@@ -484,7 +515,8 @@ const Paper = {
             else if (o.symbol) t = '<b style="color:' + (o.side === 'BUY' ? 'var(--green)' : 'var(--red)') + '">' + o.side + '</b> ' + o.qty + ' ' + this.e(o.symbol) + ' @ ' + this.n(o.price) + ' · ' + (o.product === 'CNC' ? 'Delivery' : 'Intraday');
             else t = '';
             h += '<div style="padding:5px 0;border-top:1px solid rgba(15,23,42,0.05);display:flex;gap:10px;flex-wrap:wrap"><span style="color:var(--text-secondary);min-width:140px">' + this.e(o.time) + '</span><span style="flex:1;min-width:200px">' + t + (o.note ? ' <i style="color:var(--text-secondary)">' + this.e(o.note) + '</i>' : '') + '</span>'
-               + '<span style="color:var(--text-secondary)">' + (o.charges ? 'charges ' + this.rs(o.charges) : '') + (o.realized ? ' · P&L ' + this.pnl(o.realized) : '') + '</span></div>';
+               + '<span style="color:var(--text-secondary)">' + (o.charges ? 'charges ' + this.rs(o.charges) : '') + (o.realized ? ' · P&L ' + this.pnl(o.realized) : '') + '</span>'
+               + (o.charges_detail && o.charges ? '<div style="flex-basis:100%;font-size:11px;color:var(--text-secondary)">' + this.bdLine(o.charges_detail) + '</div>' : '') + '</div>';
         });
         el.innerHTML = h + '</div></details>';
         const det = document.getElementById('pt-od'); if (det) det.addEventListener('toggle', () => { this.ls_open = det.open; });
