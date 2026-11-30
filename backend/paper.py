@@ -690,6 +690,78 @@ def _common(acc, d):
     return d
 
 
+# ── access: Paper Trading is by approval (admins always have it) ────────────
+
+ACCESS_KEY = "paper_access"
+
+
+def _access_doc():
+    return _db().paper_get(ACCESS_KEY) or {"users": {}}
+
+
+def access_status(email, is_admin=False):
+    """'admin' | 'approved' | 'pending' | 'rejected' | 'revoked' | 'none'."""
+    if is_admin:
+        return "admin"
+    return (_access_doc()["users"].get((email or "").lower()) or {}).get("status", "none")
+
+
+def has_access(email, is_admin=False):
+    return access_status(email, is_admin) in ("admin", "approved")
+
+
+def access_info(email, is_admin=False):
+    u = _access_doc()["users"].get((email or "").lower()) or {}
+    return {"status": access_status(email, is_admin), "requested_at": u.get("requested_at"),
+            "decided_at": u.get("decided_at"), "note": u.get("note")}
+
+
+def request_access(email, name="", note=""):
+    email = (email or "").lower()
+    doc = _access_doc()
+    cur = doc["users"].get(email) or {}
+    if cur.get("status") == "approved":
+        raise PaperError("You already have access.")
+    if cur.get("status") == "pending":
+        raise PaperError("Your request is already waiting for approval.")
+    doc["users"][email] = {"status": "pending", "name": name, "requested_at": now_ist().strftime("%d %b %Y %H:%M"),
+                           "requested_iso": now_ist().isoformat(),
+                           "note": (note or "")[:300], "history": (cur.get("history") or [])[-10:] + ([cur["status"]] if cur.get("status") else [])}
+    _db().paper_put(ACCESS_KEY, doc)
+    return doc["users"][email]
+
+
+def set_access(email, action, admin_email):
+    """action: approve | reject | revoke."""
+    email = (email or "").lower()
+    doc = _access_doc()
+    u = doc["users"].get(email)
+    if not u:
+        raise PaperError("No such user in the access list.")
+    status = {"approve": "approved", "reject": "rejected", "revoke": "revoked"}.get(action)
+    if not status:
+        raise PaperError("Unknown action.")
+    if action in ("approve", "reject") and u["status"] != "pending" and not (action == "approve" and u["status"] in ("revoked", "rejected")):
+        raise PaperError("This request was already %s." % u["status"])
+    if action == "revoke" and u["status"] != "approved":
+        raise PaperError("Only approved users can be revoked.")
+    u.update(status=status, decided_by=admin_email, decided_at=now_ist().strftime("%d %b %Y %H:%M"))
+    _db().paper_put(ACCESS_KEY, doc)
+    return u
+
+
+def access_list():
+    """Everyone who asked, newest first, with whether they already have practice accounts."""
+    keys = set(_db().paper_keys("paper:"))
+    out = []
+    for email, u in _access_doc()["users"].items():
+        out.append(dict({k: v for k, v in u.items() if k != "history"}, email=email,
+                        has_accounts=any(("paper:%s:%s" % (email, s)) in keys for s in ("EQ", "FO"))))
+    out.sort(key=lambda r: r.get("requested_iso") or "", reverse=True)        # newest first…
+    out.sort(key=lambda r: r["status"] != "pending")                          # …with pending ones on top
+    return out
+
+
 # ── fresh-start requests (admin approves) ──────────────────────────────────
 
 def requests_list():

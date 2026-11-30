@@ -25,6 +25,18 @@ def _need_user():
     return u, None
 
 
+def _need_member():
+    """Signed in AND approved for Paper Trading (admins always are)."""
+    u, err = _need_user()
+    if err:
+        return None, err
+    st = paper.access_status(u["email"], bool(u.get("is_admin")))
+    if st not in ("admin", "approved"):
+        return None, (jsonify({"error": "Paper Trading is by approval. Request access on the Paper Trading page.",
+                               "access": st}), 403)
+    return u, None
+
+
 def _need_admin():
     u, err = _need_user()
     if err:
@@ -68,7 +80,7 @@ def p_status():
 
 @paper_bp.route("/api/paper/account")
 def p_account():
-    u, err = _need_user()
+    u, err = _need_member()
     if err:
         return err
     return _wrap(lambda: paper.summary(u["email"], _seg(request.args.get("seg")), u.get("name", "")))
@@ -76,7 +88,7 @@ def p_account():
 
 @paper_bp.route("/api/paper/quote")
 def p_quote():
-    u, err = _need_user()
+    u, err = _need_member()
     if err:
         return err
     sym = (request.args.get("symbol") or "").upper().strip()
@@ -91,7 +103,7 @@ def p_quote():
 
 @paper_bp.route("/api/paper/search")
 def p_search():
-    u, err = _need_user()
+    u, err = _need_member()
     if err:
         return err
     q, seg = request.args.get("q", ""), _seg(request.args.get("seg"))
@@ -106,7 +118,7 @@ def p_search():
 
 @paper_bp.route("/api/paper/underlyings")
 def p_underlyings():
-    u, err = _need_user()
+    u, err = _need_member()
     if err:
         return err
     return _wrap(lambda: {"items": angel.underlyings(), "indices": [i for i in angel.INDEX_NAMES]})
@@ -114,7 +126,7 @@ def p_underlyings():
 
 @paper_bp.route("/api/paper/chain")
 def p_chain():
-    u, err = _need_user()
+    u, err = _need_member()
     if err:
         return err
     a = request.args
@@ -123,7 +135,7 @@ def p_chain():
 
 @paper_bp.route("/api/paper/order", methods=["POST"])
 def p_order():
-    u, err = _need_user()
+    u, err = _need_member()
     if err:
         return err
     b = request.get_json(silent=True) or {}
@@ -140,7 +152,7 @@ def p_order():
 
 @paper_bp.route("/api/paper/close", methods=["POST"])
 def p_close():
-    u, err = _need_user()
+    u, err = _need_member()
     if err:
         return err
     b = request.get_json(silent=True) or {}
@@ -166,7 +178,7 @@ def p_strategies():
 
 @paper_bp.route("/api/paper/strategy", methods=["POST"])
 def p_strategy():
-    u, err = _need_user()
+    u, err = _need_member()
     if err:
         return err
     b = request.get_json(silent=True) or {}
@@ -185,7 +197,7 @@ def p_strategy():
 
 @paper_bp.route("/api/paper/refill", methods=["POST"])
 def p_refill():
-    u, err = _need_user()
+    u, err = _need_member()
     if err:
         return err
     seg = _seg((request.get_json(silent=True) or {}).get("seg"))
@@ -198,7 +210,9 @@ def p_admin_requests():
     if err:
         return err
     items = list(reversed(paper.requests_list()))
-    return jsonify({"items": items, "pending": sum(1 for r in items if r["status"] == "pending"), "data": angel.status()})
+    access = paper.access_list()
+    pend = sum(1 for r in items if r["status"] == "pending") + sum(1 for r in access if r["status"] == "pending")
+    return jsonify({"items": items, "access": access, "pending": pend, "data": angel.status()})
 
 
 @paper_bp.route("/api/paper/admin/decide", methods=["POST"])
@@ -208,3 +222,31 @@ def p_admin_decide():
         return err
     b = request.get_json(silent=True) or {}
     return _wrap(lambda: {"request": paper.decide(b.get("id"), bool(b.get("approve")), u["email"])})
+
+
+# ── access by approval ────────────────────────────────────────────────────
+
+@paper_bp.route("/api/paper/access")
+def p_access():
+    u, err = _need_user()
+    if err:
+        return err
+    return jsonify(paper.access_info(u["email"], bool(u.get("is_admin"))))
+
+
+@paper_bp.route("/api/paper/access/request", methods=["POST"])
+def p_access_request():
+    u, err = _need_user()
+    if err:
+        return err
+    note = (request.get_json(silent=True) or {}).get("note", "")
+    return _wrap(lambda: {"request": paper.request_access(u["email"], u.get("name", ""), note)})
+
+
+@paper_bp.route("/api/paper/admin/access", methods=["POST"])
+def p_admin_access():
+    u, err = _need_admin()
+    if err:
+        return err
+    b = request.get_json(silent=True) or {}
+    return _wrap(lambda: {"user": paper.set_access(b.get("email"), b.get("action"), u["email"])})

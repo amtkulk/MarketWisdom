@@ -92,9 +92,41 @@ const Paper = {
             <div id="pt-body"><div style="text-align:center;padding:40px"><span class="spinner"></span></div></div>
             <div style="margin-top:18px;font-size:11.5px;line-height:1.7;color:var(--text-secondary);text-align:center">Practice only: fake money, no real orders. Fills use the live best bid/ask; charges follow Angel One's rate card (brokerage, 2026 STT, exchange, SEBI, stamp duty, GST and DP charges). F&O margin comes from Angel One's margin calculator for your whole position. Not investment advice.</div>
             </div>`;
-        this.loadStatus().then(() => this.paintTabs());
-        this.paintTabs();
-        this.show();
+        this.loadStatus();
+        this.checkAccess();
+    },
+
+    // Paper Trading is by approval: admins always have access; everyone else requests it.
+    async checkAccess() {
+        const b = document.getElementById('pt-body'); if (!b) return;
+        let a;
+        try { a = await this.call('access'); } catch (e) { b.innerHTML = '<div class="card" style="color:var(--red)">' + this.e(e.message) + '</div>'; return; }
+        this.access = a.status;
+        if (a.status === 'admin' || a.status === 'approved') { this.paintTabs(); this.show(); return; }
+        this.tab = 'EQ';
+        document.getElementById('pt-tabs').innerHTML = '';
+        const msg = {
+            none: 'Paper Trading is available by approval. Ask for access and the admin will review it.',
+            pending: 'Your request (sent ' + this.e(a.requested_at || '') + ') is waiting for the admin to approve it. You\'ll get access as soon as it\'s approved.',
+            rejected: 'Your earlier request was not approved' + (a.decided_at ? ' (' + this.e(a.decided_at) + ')' : '') + '. You can ask again.',
+            revoked: 'Your access was turned off by the admin' + (a.decided_at ? ' (' + this.e(a.decided_at) + ')' : '') + '. You can ask for it again.',
+        }[a.status] || '';
+        const canAsk = a.status !== 'pending';
+        b.innerHTML = '<div class="card" style="max-width:640px;margin:10px auto;padding:26px 24px;text-align:center">'
+            + '<div style="font-size:42px;margin-bottom:8px">' + (a.status === 'pending' ? '⏳' : '🔐') + '</div>'
+            + '<div style="font-size:18px;font-weight:800;color:var(--text-primary);margin-bottom:6px">' + (a.status === 'pending' ? 'Request sent' : 'Request access to Paper Trading') + '</div>'
+            + '<p style="font-size:13.5px;color:var(--text-secondary);line-height:1.7;margin:0 0 14px">' + msg + '</p>'
+            + '<div style="font-size:12.5px;color:var(--text-secondary);line-height:1.7;text-align:left;background:rgba(15,23,42,0.03);border-radius:10px;padding:10px 14px;margin-bottom:14px">'
+            + '<b style="color:var(--text-primary)">What you get:</b> a ₹5 lakh practice account for stocks (delivery and intraday, including short selling) and a ₹10 lakh account for F&O (live option chain, 49 strategies, broker-style margin). Fake money, real live prices, Angel One charges. Nothing is sent to any broker.</div>'
+            + (canAsk ? '<textarea id="pt-note" rows="2" maxlength="300" placeholder="Optional: a line about why you want to practise (e.g. learning options)" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--border-color);border-radius:8px;font:inherit;font-size:13px;background:var(--bg-card);color:var(--text-primary);margin-bottom:10px"></textarea>'
+                     + '<button id="pt-ask" class="btn" style="padding:10px 22px;font-size:14px;font-weight:800">Request access</button>' : '')
+            + '</div>';
+        const ask = document.getElementById('pt-ask');
+        if (ask) ask.addEventListener('click', async () => {
+            ask.disabled = true;
+            try { await this.call('access/request', { body: { note: (document.getElementById('pt-note') || {}).value || '' } }); this.checkAccess(); }
+            catch (e) { ask.disabled = false; this.toast(e.message, true); }
+        });
     },
 
     async loadStatus() {
@@ -108,7 +140,7 @@ const Paper = {
     paintTabs() {
         const el = document.getElementById('pt-tabs'); if (!el) return;
         const tabs = [['EQ', '📈 Stocks · ₹5 L'], ['FO', '🧮 F&O · ₹10 L']];
-        if (this.isAdmin()) tabs.push(['ADMIN', '🛡️ Requests' + (this._pending ? ' (' + this._pending + ')' : '')]);
+        if (this.isAdmin() || this.access === 'admin') tabs.push(['ADMIN', '🛡️ Requests' + (this._pending ? ' (' + this._pending + ')' : '')]);
         el.innerHTML = tabs.map(([k, t]) => '<button data-t="' + k + '" style="padding:9px 16px;border-radius:18px;font-size:13px;font-weight:700;cursor:pointer;border:1px solid var(--border-color);background:' + (this.tab === k ? 'var(--text-accent);color:#fff' : 'var(--bg-card);color:var(--text-secondary)') + '">' + t + '</button>').join('');
         el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { this.tab = b.dataset.t; this.paintTabs(); this.show(); }));
         if (this.isAdmin() && this._pending === undefined) this.call('admin/requests').then(d => { this._pending = d.pending; if (d.pending) this.paintTabs(); }).catch(() => {});
@@ -560,6 +592,25 @@ const Paper = {
                 + ' · login: ' + (s.logged_in ? '✅ OK' : (s.error ? '❌ ' + this.e(s.error) : 'not tried yet'))
                 + ' · last good call: ' + this.e(s.last_ok || '—')
                 + '<br>Instrument list: ' + (m.loaded_at ? this.n(m.equities, 0) + ' stocks, ' + this.n(m.fo_underlyings, 0) + ' F&O underlyings, loaded ' + this.e(m.loaded_at) : 'not loaded yet') + (m.error ? ' · <span style="color:var(--red)">' + this.e(m.error) + '</span>' : '') + '</div>';
+            const A = d.access || [];
+            h += '<div class="card" style="margin-bottom:12px"><div class="section-title">🔐 Access requests</div>';
+            if (!A.length) h += '<div style="color:var(--text-secondary);font-size:13px">Nobody has asked for access yet. Signed-in users see a "Request access" button on Paper Trading; admins always have access.</div>';
+            else {
+                const lab = { pending: '<b style="color:#a16207">Waiting</b>', approved: '<span style="color:var(--green);font-weight:700">Has access</span>', rejected: '<span style="color:var(--red)">Rejected</span>', revoked: '<span style="color:var(--red)">Revoked</span>' };
+                const btn = (email, act, txt, solid) => '<button class="pt-acc" data-e="' + this.e(email) + '" data-a="' + act + '" style="padding:5px 12px;border-radius:6px;font-weight:700;cursor:pointer;' + (solid ? 'border:none;background:var(--green);color:#fff' : 'border:1px solid var(--red);background:none;color:var(--red)') + '">' + txt + '</button>';
+                h += '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px;min-width:640px"><thead><tr style="text-align:left;color:var(--text-secondary);font-size:10.5px;text-transform:uppercase"><th style="padding:6px">Asked</th><th style="padding:6px">User</th><th style="padding:6px">Note</th><th style="padding:6px">Status</th><th></th></tr></thead><tbody>';
+                A.forEach(r => {
+                    const acts = r.status === 'pending' ? btn(r.email, 'approve', 'Approve', true) + ' ' + btn(r.email, 'reject', 'Reject')
+                        : r.status === 'approved' ? btn(r.email, 'revoke', 'Revoke') : btn(r.email, 'approve', 'Give access', true);
+                    h += '<tr style="border-top:1px solid rgba(15,23,42,0.06)"><td style="padding:6px;white-space:nowrap">' + this.e(r.requested_at || '') + '</td>'
+                       + '<td style="padding:6px"><b>' + this.e(r.name || '') + '</b><div style="font-size:11px;color:var(--text-secondary)">' + this.e(r.email) + (r.has_accounts ? ' · has practice accounts' : '') + '</div></td>'
+                       + '<td style="padding:6px;color:var(--text-secondary);max-width:260px">' + this.e(r.note || '') + '</td>'
+                       + '<td style="padding:6px">' + (lab[r.status] || this.e(r.status)) + (r.decided_at ? '<div style="font-size:11px;color:var(--text-secondary)">' + this.e(r.decided_at) + '</div>' : '') + '</td>'
+                       + '<td style="padding:6px;white-space:nowrap">' + acts + '</td></tr>';
+                });
+                h += '</tbody></table></div>';
+            }
+            h += '</div>';
             h += '<div class="card"><div class="section-title">🛡️ Fresh-start requests</div>';
             if (!d.items.length) h += '<div style="color:var(--text-secondary);font-size:13px">No requests yet.</div>';
             else {
@@ -573,6 +624,11 @@ const Paper = {
                 h += '</tbody></table></div>';
             }
             b.innerHTML = h + '</div>';
+            b.querySelectorAll('.pt-acc').forEach(x => x.addEventListener('click', async () => {
+                x.disabled = true;
+                try { await this.call('admin/access', { body: { email: x.dataset.e, action: x.dataset.a } }); this.toast({ approve: 'Access given.', reject: 'Request rejected.', revoke: 'Access revoked.' }[x.dataset.a]); this.showAdmin(b); }
+                catch (e) { x.disabled = false; this.toast(e.message, true); }
+            }));
             b.querySelectorAll('.pt-dec').forEach(x => x.addEventListener('click', async () => {
                 x.disabled = true;
                 try { await this.call('admin/decide', { body: { id: x.dataset.id, approve: x.dataset.a === '1' } }); this.toast(x.dataset.a === '1' ? 'Approved: the account has a fresh balance.' : 'Rejected.'); this.showAdmin(b); }
