@@ -690,6 +690,83 @@ def _common(acc, d):
     return d
 
 
+# ── admin: who is using Paper Trading, and how they're doing ────────────────
+
+def _is_trade(o):
+    return bool(o.get("legs") or o.get("side") or o.get("fills")) and "Fresh start" not in (o.get("note") or "")
+
+
+def users_overview():
+    """One row per user: which segments they trade (Equity / F&O / both) and the P&L of each,
+    at current prices. Quotes for everyone's open positions are fetched in one batch per
+    segment. Read-only: nothing is saved, swept or charged."""
+    accs = []
+    for k in _db().paper_keys("paper:"):
+        parts = k.split(":")
+        if len(parts) == 3 and parts[2] in ("EQ", "FO"):
+            a = _db().paper_get(k)
+            if a:
+                accs.append(a)
+    eq_syms = sorted({p["symbol"] for a in accs if a["seg"] == "EQ" for p in a["positions"].values()})
+    fo_toks = sorted({str(p["token"]) for a in accs if a["seg"] == "FO" for p in a["positions"].values()})
+    eq_q, fo_q, live = {}, {}, True
+    try:
+        eq_q = eq_quotes(eq_syms) if eq_syms else {}
+    except Exception as e:
+        print(f"[Paper] overview EQ quotes: {e}")
+        live = False
+    try:
+        fo_q = fo_quotes(fo_toks) if fo_toks else {}
+    except Exception as e:
+        print(f"[Paper] overview F&O quotes: {e}")
+        live = False
+
+    users = {}
+    for a in accs:
+        pos = [p for p in a["positions"].values() if p.get("qty")]
+        if a["seg"] == "EQ":
+            hold_val = mis_unreal = unreal = 0.0
+            for p in pos:
+                ltp = (eq_q.get(p["symbol"]) or {}).get("ltp") or p.get("last") or p["avg"]
+                pnl = p["qty"] * (ltp - p["avg"])
+                unreal += pnl
+                if p["product"] == "CNC":
+                    hold_val += p["qty"] * ltp
+                else:
+                    mis_unreal += pnl
+            value = a["cash"] + hold_val + mis_unreal
+        else:
+            ltp = {t: (v.get("ltp") or 0) for t, v in fo_q.items() if v.get("ltp")}
+            short_liab, long_val, fut_mtm, unreal = _fo_numbers(pos, ltp)
+            value = a["cash"] + long_val - short_liab + fut_mtm
+        trades = [o for o in a.get("orders") or [] if _is_trade(o)]
+        u = users.setdefault(a["email"], {"email": a["email"], "name": a.get("name") or "", "seg": {}})
+        u["name"] = u["name"] or a.get("name") or ""
+        u["seg"][a["seg"]] = {
+            "capital": a["capital"], "account_value": round(value, 2), "pnl": round(value - a["capital"], 2),
+            "pnl_pct": round((value / a["capital"] - 1) * 100, 2) if a["capital"] else None,
+            "realized": round(a.get("realized") or 0.0, 2), "unrealized": round(unreal, 2),
+            "charges": round(a.get("charges") or 0.0, 2), "open_positions": len(pos), "trades": len(trades),
+            "last_trade": trades[-1]["time"] if trades else None, "refills": a.get("refills") or 0,
+            "started": a.get("created"), "active": bool(trades or pos)}
+    out = []
+    for u in users.values():
+        act = [s for s in ("EQ", "FO") if (u["seg"].get(s) or {}).get("active")]
+        u["using"] = {("EQ",): "Equity", ("FO",): "F&O", ("EQ", "FO"): "Both"}.get(tuple(act), "Not traded yet")
+        u["total_pnl"] = round(sum(x["pnl"] for x in u["seg"].values()), 2)
+        lt = [x["last_trade"] for x in u["seg"].values() if x["last_trade"]]
+        u["last_trade"] = max(lt, key=lambda t: dt.datetime.strptime(t, "%d %b %Y %H:%M:%S")) if lt else None
+        out.append(u)
+    out.sort(key=lambda u: (u["using"] == "Not traded yet",
+                            -(dt.datetime.strptime(u["last_trade"], "%d %b %Y %H:%M:%S").timestamp() if u["last_trade"] else 0)))
+    tot = {s: round(sum((u["seg"].get(s) or {}).get("pnl", 0) for u in out), 2) for s in ("EQ", "FO")}
+    return {"users": out, "count": len(out),
+            "trading": sum(1 for u in out if u["using"] != "Not traded yet"),
+            "by_use": {k: sum(1 for u in out if u["using"] == k) for k in ("Equity", "F&O", "Both", "Not traded yet")},
+            "total_pnl": tot, "live": live and angel.configured(),
+            "as_of": now_ist().strftime("%d %b %Y %H:%M:%S")}
+
+
 # ── access: Paper Trading is by approval (admins always have it) ────────────
 
 ACCESS_KEY = "paper_access"

@@ -216,6 +216,14 @@ def p_admin_requests():
                     "pending": pend, "data": angel.status()})
 
 
+@paper_bp.route("/api/paper/admin/users")
+def p_admin_users():
+    u, err = _need_admin()
+    if err:
+        return err
+    return _wrap(paper.users_overview)
+
+
 @paper_bp.route("/api/paper/admin/decide", methods=["POST"])
 def p_admin_decide():
     u, err = _need_admin()

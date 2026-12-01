@@ -587,7 +587,8 @@ const Paper = {
             const d = await this.call('admin/requests');
             this._pending = d.pending; this.paintTabs();
             const s = d.data || {}, m = s.master || {};
-            let h = '<div class="card" style="margin-bottom:12px;font-size:12.5px;line-height:1.8"><div class="section-title">📡 Live data (Angel One)</div>'
+            let h = '<div id="pt-users" class="card" style="margin-bottom:12px"><div class="section-title">👥 Who is using Paper Trading</div><span class="spinner"></span></div>'
+                + '<div class="card" style="margin-bottom:12px;font-size:12.5px;line-height:1.8"><div class="section-title">📡 Live data (Angel One)</div>'
                 + (s.configured ? '✅ Connected settings found' : '❌ Not connected: add ANGEL_API_KEY, ANGEL_CLIENT_CODE, ANGEL_PIN and ANGEL_TOTP_SECRET in Azure settings')
                 + ' · login: ' + (s.logged_in ? '✅ OK' : (s.error ? '❌ ' + this.e(s.error) : 'not tried yet'))
                 + ' · last good call: ' + this.e(s.last_ok || '—')
@@ -625,6 +626,7 @@ const Paper = {
                 h += '</tbody></table></div>';
             }
             b.innerHTML = h + '</div>';
+            this.loadUsers();
             b.querySelectorAll('.pt-acc').forEach(x => x.addEventListener('click', async () => {
                 x.disabled = true;
                 try { await this.call('admin/access', { body: { email: x.dataset.e, action: x.dataset.a } }); this.toast({ approve: 'Access given.', reject: 'Request rejected.', revoke: 'Access revoked.' }[x.dataset.a]); this.showAdmin(b); }
@@ -636,6 +638,51 @@ const Paper = {
                 catch (e) { x.disabled = false; this.toast(e.message, true); }
             }));
         } catch (e) { b.innerHTML = '<div class="card" style="color:var(--red)">' + this.e(e.message) + '</div>'; }
+    },
+
+    // Admin: every user with a practice account, what they trade and their P&L (live prices).
+    async loadUsers() {
+        const el = document.getElementById('pt-users'); if (!el) return;
+        let d;
+        try { d = await this.call('admin/users'); }
+        catch (e) { el.innerHTML = '<div class="section-title">👥 Who is using Paper Trading</div><div style="color:var(--red);font-size:13px">' + this.e(e.message) + '</div>'; return; }
+        if (!document.getElementById('pt-users')) return;
+        const pc = (v) => (v === null || v === undefined) ? '' : '<span style="font-size:11px;color:' + (v > 0 ? 'var(--green)' : v < 0 ? 'var(--red)' : 'var(--text-secondary)') + '">' + (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%</span>';
+        const money = (v) => '<b style="color:' + (v > 0 ? 'var(--green)' : v < 0 ? 'var(--red)' : 'var(--text-primary)') + '">' + (v > 0 ? '+' : '') + this.rs(v) + '</b>';
+        const segCell = (x) => {
+            if (!x) return '<span style="color:var(--text-secondary)">—</span>';
+            if (!x.active) return '<span style="color:var(--text-secondary);font-size:12px">opened, no trades</span>';
+            return money(x.pnl) + ' ' + pc(x.pnl_pct)
+                + '<div style="font-size:11px;color:var(--text-secondary);line-height:1.5">booked ' + this.rs(x.realized, 0) + ' · open ' + this.rs(x.unrealized, 0) + ' · charges ' + this.rs(x.charges, 0)
+                + '<br>' + x.trades + ' trade' + (x.trades === 1 ? '' : 's') + ' · ' + x.open_positions + ' open' + (x.refills ? ' · ' + x.refills + ' fresh start' + (x.refills > 1 ? 's' : '') : '') + '</div>';
+        };
+        const badge = { 'Equity': '#2563eb', 'F&O': '#7c3aed', 'Both': '#0891b2', 'Not traded yet': '#94a3b8' };
+        const U = d.users || [], bu = d.by_use || {};
+        let h = '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div class="section-title" style="margin:0">👥 Who is using Paper Trading</div>'
+            + '<button id="pt-users-r" style="padding:5px 12px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-card);cursor:pointer;font-size:12px">↻ Refresh</button></div>'
+            + '<div style="font-size:12.5px;color:var(--text-secondary);margin:6px 0 10px;line-height:1.6">' + d.count + ' user' + (d.count === 1 ? '' : 's') + ' · '
+            + ['Equity', 'F&O', 'Both'].map(k => (bu[k] || 0) + ' ' + (k === 'Both' ? 'both' : k)).join(' · ') + ' · ' + (bu['Not traded yet'] || 0) + ' not traded yet'
+            + '<br>All users together: Equity ' + money(d.total_pnl.EQ) + ' · F&O ' + money(d.total_pnl.FO)
+            + ' <span style="font-size:11px">(P&L = account value now − starting capital; open positions at ' + (d.live ? 'live Angel One prices' : 'last known prices') + ', ' + this.e(d.as_of) + ')</span></div>';
+        if (!U.length) h += '<div style="color:var(--text-secondary);font-size:13px">Nobody has opened Paper Trading yet.</div>';
+        else {
+            const th = 'padding:7px 8px;text-align:left;font-size:11px;text-transform:uppercase;color:var(--text-secondary);font-weight:700;white-space:nowrap';
+            const td = 'padding:8px;border-top:1px solid rgba(15,23,42,0.06);vertical-align:top';
+            h += '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px;min-width:820px"><thead><tr>'
+               + '<th style="' + th + '">User</th><th style="' + th + '">Using</th><th style="' + th + '">Equity P&L (₹5 L)</th><th style="' + th + '">F&O P&L (₹10 L)</th><th style="' + th + '">Total P&L</th><th style="' + th + '">Last trade</th></tr></thead><tbody>';
+            U.forEach(u => {
+                h += '<tr><td style="' + td + '"><b>' + this.e(u.name || u.email.split('@')[0]) + '</b><div style="font-size:11.5px;color:var(--text-secondary)">' + this.e(u.email) + '</div></td>'
+                   + '<td style="' + td + '"><span style="display:inline-block;white-space:nowrap;padding:2px 9px;border-radius:20px;font-size:11.5px;font-weight:700;color:#fff;background:' + (badge[u.using] || '#94a3b8') + '">' + this.e(u.using) + '</span></td>'
+                   + '<td style="' + td + '">' + segCell(u.seg.EQ) + '</td>'
+                   + '<td style="' + td + '">' + segCell(u.seg.FO) + '</td>'
+                   + '<td style="' + td + ';white-space:nowrap">' + money(u.total_pnl) + '</td>'
+                   + '<td style="' + td + ';white-space:nowrap;color:var(--text-secondary)">' + this.e(u.last_trade || '—') + '</td></tr>';
+            });
+            h += '</tbody></table></div>';
+        }
+        el.innerHTML = h;
+        const r = document.getElementById('pt-users-r');
+        if (r) r.addEventListener('click', () => { el.innerHTML = '<div class="section-title">👥 Who is using Paper Trading</div><span class="spinner"></span>'; this.loadUsers(); });
     },
 };
 window.Paper = Paper;
