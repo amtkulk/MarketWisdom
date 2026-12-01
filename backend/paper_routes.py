@@ -210,9 +210,10 @@ def p_admin_requests():
     if err:
         return err
     items = list(reversed(paper.requests_list()))
-    access = paper.access_list()
+    access = paper.access_list() if paper.APPROVAL_REQUIRED else []
     pend = sum(1 for r in items if r["status"] == "pending") + sum(1 for r in access if r["status"] == "pending")
-    return jsonify({"items": items, "access": access, "pending": pend, "data": angel.status()})
+    return jsonify({"items": items, "access": access, "access_required": paper.APPROVAL_REQUIRED,
+                    "pending": pend, "data": angel.status()})
 
 
 @paper_bp.route("/api/paper/admin/decide", methods=["POST"])

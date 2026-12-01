@@ -693,6 +693,9 @@ def _common(acc, d):
 # ── access: Paper Trading is by approval (admins always have it) ────────────
 
 ACCESS_KEY = "paper_access"
+# Approval switch. Off for now: every signed-in user can use Paper Trading. The approval
+# code below stays in place; to require approval again set PAPER_APPROVAL=1 in Azure settings.
+APPROVAL_REQUIRED = os.environ.get("PAPER_APPROVAL", "0").strip() == "1"
 
 
 def _access_doc():
@@ -703,6 +706,8 @@ def access_status(email, is_admin=False):
     """'admin' | 'approved' | 'pending' | 'rejected' | 'revoked' | 'none'."""
     if is_admin:
         return "admin"
+    if not APPROVAL_REQUIRED:
+        return "approved"
     return (_access_doc()["users"].get((email or "").lower()) or {}).get("status", "none")
 
 
@@ -712,7 +717,7 @@ def has_access(email, is_admin=False):
 
 def access_info(email, is_admin=False):
     u = _access_doc()["users"].get((email or "").lower()) or {}
-    return {"status": access_status(email, is_admin), "requested_at": u.get("requested_at"),
+    return {"status": access_status(email, is_admin), "required": APPROVAL_REQUIRED, "requested_at": u.get("requested_at"),
             "decided_at": u.get("decided_at"), "note": u.get("note")}
 
 

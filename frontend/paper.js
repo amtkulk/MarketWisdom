@@ -96,7 +96,7 @@ const Paper = {
         this.checkAccess();
     },
 
-    // Paper Trading is by approval: admins always have access; everyone else requests it.
+    // Paper Trading approval: switched off for now (server says everyone is 'approved'); set PAPER_APPROVAL=1 on the server to require it again.
     async checkAccess() {
         const b = document.getElementById('pt-body'); if (!b) return;
         let a;
@@ -594,7 +594,8 @@ const Paper = {
                 + '<br>Instrument list: ' + (m.loaded_at ? this.n(m.equities, 0) + ' stocks, ' + this.n(m.fo_underlyings, 0) + ' F&O underlyings, loaded ' + this.e(m.loaded_at) : 'not loaded yet') + (m.error ? ' · <span style="color:var(--red)">' + this.e(m.error) + '</span>' : '') + '</div>';
             const A = d.access || [];
             h += '<div class="card" style="margin-bottom:12px"><div class="section-title">🔐 Access requests</div>';
-            if (!A.length) h += '<div style="color:var(--text-secondary);font-size:13px">Nobody has asked for access yet. Signed-in users see a "Request access" button on Paper Trading; admins always have access.</div>';
+            if (d.access_required === false) h += '<div style="color:var(--text-secondary);font-size:13px">Paper Trading is currently <b>open to every signed-in user</b>, so no approval is needed. (The approval step can be switched back on later.)</div>';
+            else if (!A.length) h += '<div style="color:var(--text-secondary);font-size:13px">Nobody has asked for access yet. Signed-in users see a "Request access" button on Paper Trading; admins always have access.</div>';
             else {
                 const lab = { pending: '<b style="color:#a16207">Waiting</b>', approved: '<span style="color:var(--green);font-weight:700">Has access</span>', rejected: '<span style="color:var(--red)">Rejected</span>', revoked: '<span style="color:var(--red)">Revoked</span>' };
                 const btn = (email, act, txt, solid) => '<button class="pt-acc" data-e="' + this.e(email) + '" data-a="' + act + '" style="padding:5px 12px;border-radius:6px;font-weight:700;cursor:pointer;' + (solid ? 'border:none;background:var(--green);color:#fff' : 'border:1px solid var(--red);background:none;color:var(--red)') + '">' + txt + '</button>';
