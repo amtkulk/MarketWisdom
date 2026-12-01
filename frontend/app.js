@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v75',
+    VERSION: 'v76',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -1980,9 +1980,24 @@ const app = {
             let h = '';
             // status
             const nr = data.next_release;
-            if (data.due_now && nr) {
+            const E = data.early;
+            if (E && E.rows.length) {
+                const ec = E.rows.filter(r => !r.retail).length;
+                h += '<div class="card" style="border-left:4px solid var(--yellow);background:rgba(217,119,6,0.06);margin-bottom:14px">'
+                   + '<div style="font-size:14px;font-weight:800;color:var(--text-primary);margin-bottom:2px">🆕 ' + esc(E.label) + ' · early numbers</div>'
+                   + '<div style="font-size:12.5px;color:var(--text-secondary);line-height:1.6;margin-bottom:8px">' + ec + ' of ' + E.expected + ' ' + S().makers + ' have reported so far. Makers publish through the day, so the main table moves to ' + esc(E.label) + ' once most of them are in.</div>'
+                   + '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px;min-width:320px"><thead><tr style="text-align:right;color:var(--text-secondary);font-size:11px;text-transform:uppercase">'
+                   + '<th style="padding:6px 8px;text-align:left">' + S().maker + '</th><th style="padding:6px 8px">Units</th><th style="padding:6px 8px">vs last year</th><th style="padding:6px 8px">vs last month</th></tr></thead><tbody>'
+                   + E.rows.map(r => '<tr><td style="padding:6px 8px;border-top:1px solid var(--border-color);font-weight:700;color:var(--text-primary)">' + esc(r.name) + (r.retail ? ' <span style="font-size:11px;font-weight:600;color:#a16207">(VAHAN)</span>' : '') + '</td>'
+                       + '<td style="padding:6px 8px;border-top:1px solid var(--border-color);text-align:right;font-weight:800;font-variant-numeric:tabular-nums">' + n(r.units) + '</td>'
+                       + '<td style="padding:6px 8px;border-top:1px solid var(--border-color);text-align:right">' + pct(r.yoy) + '</td>'
+                       + '<td style="padding:6px 8px;border-top:1px solid var(--border-color);text-align:right">' + pct(r.mom) + '</td></tr>').join('')
+                   + '</tbody></table></div>'
+                   + (E.sources.length ? '<div style="font-size:11.5px;color:var(--text-secondary);margin-top:6px">Sources: ' + E.sources.map(s => '<a href="' + esc(s[1]) + '" target="_blank" rel="noopener" style="color:var(--text-accent);text-decoration:none">' + esc(s[0]) + '</a>').join(', ') + '</div>' : '')
+                   + '</div>';
+            } else if (data.due_now && nr) {
                 h += '<div class="card" style="border-left:4px solid var(--yellow);background:rgba(217,119,6,0.06);margin-bottom:14px;font-size:13px;line-height:1.6">'
-                   + '📅 <b>' + esc(nr.label) + ' numbers are out.</b> The official company filings are listed below. The table will move to ' + esc(nr.label) + ' once they are added.</div>';
+                   + '📅 <b>' + esc(nr.label) + ' numbers are due.</b> Makers publish them from the 1st of the month, through the day; the official company filings are listed below as they arrive. The table moves to ' + esc(nr.label) + ' once most numbers are in.</div>';
             }
             // KPI tiles
             const big = C.filter(c => !c.retail && (c.cells[li].units || 0) >= 20000 && c.cells[li].yoy !== null);

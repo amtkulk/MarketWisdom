@@ -69,6 +69,11 @@ SEED = {
                          "renault": _S(4577, 5041), "nissan": _S(3257, 2548)},
                 "sources": [["Autocar India", "https://www.autocarindia.com/car-news/october-2026-car-sales-tata-retains-second-place-441189"],
                             ["Business Today", "https://www.businesstoday.in/auto/story/festive-boom-maruti-mahindra-tata-motors-hyundai-post-record-domestic-sales-in-october-565002-2026-11-01"]]},
+    # Coming in on 1 Dec 2026 (shown as "early numbers" until most carmakers have reported).
+    "2026-11": {"rows": {"hyundai": _S(51850, 50340), "mahindra": _S(56424, 56336)},
+                "sources": [["Autopunditz (Hyundai)", "https://www.autopunditz.com/post/hyundai-india-sales-november-2026"],
+                            ["Business Upturn (Mahindra)", "https://businessupturn.com/business/mahindra-mahindra-reports-robust-vehicle-sales-in-november-2026/"]],
+                "updated_at": "01 Dec 2026 12:30"},
 }
 
 # ── two-wheelers ──────────────────────────────────────────────────────────
@@ -147,6 +152,8 @@ def segment_key(seg):
     return (seg or "pv").lower() if (seg or "pv").lower() in SEGMENTS else "pv"
 
 
+EARLY_SHARE = 0.6          # a month joins the main table once 60% of last month's makers have reported
+
 MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
@@ -195,8 +202,36 @@ def build_view(today=None, store=None, filings=None, seg="pv"):
     seg = segment_key(seg)
     today = today or dt.date.today()
     months = all_months(store, seg)
-    shown = sorted(m for m, v in months.items() if not v.get("prev_only"))[-SHOW_MONTHS:]
     retail = _seg(seg).get("retail") or set()
+    names = {k: n for k, n, _, _ in _seg(seg)["companies"]}
+
+    def reported(m):
+        return sum(1 for k, r in ((months.get(m) or {}).get("rows") or {}).items()
+                   if k not in retail and r and r.get("units"))
+
+    # A month whose numbers are still coming in (on the 1st makers report through the day)
+    # is shown as "early numbers" until most makers are in, so the table and totals don't
+    # compare a half-filled month with full ones.
+    order = sorted(m for m, v in months.items() if not v.get("prev_only"))
+    early = None
+    if len(order) > 1:
+        last, before = order[-1], order[-2]
+        expected = reported(before)
+        if reported(last) < max(3, round(expected * EARLY_SHARE)):
+            erows = []
+            for k, r in (months[last].get("rows") or {}).items():
+                if not (r and r.get("units")):
+                    continue
+                pr = ((months.get(_prev_month(last)) or {}).get("rows") or {}).get(k) or {}
+                erows.append({"key": k, "name": names.get(k, k), "units": r["units"], "ly": r.get("ly"),
+                              "yoy": _pct(r["units"], r.get("ly")), "mom": _pct(r["units"], pr.get("units")),
+                              "retail": k in retail})
+            erows.sort(key=lambda x: (x["retail"], -x["units"]))
+            early = {"month": last, "label": month_label(last), "rows": erows,
+                     "reported": reported(last), "expected": expected,
+                     "sources": months[last].get("sources") or [], "updated_at": months[last].get("updated_at")}
+            order = order[:-1]
+    shown = order[-SHOW_MONTHS:]
     cols = []
     for m in shown:
         v = months[m]
@@ -247,7 +282,7 @@ def build_view(today=None, store=None, filings=None, seg="pv"):
     return {
         "segment": seg,
         "months": cols, "companies": companies, "latest": latest,
-        "next_release": nxt, "due_now": due_now,
+        "next_release": nxt, "due_now": due_now, "early": early,
         "filings": filings if filings is not None else latest_filings(seg=seg),
         "company_list": [{"key": k, "name": n, "symbol": s, "retail": k in retail} for k, n, s, _ in _seg(seg)["companies"]],
         "raw": {m: {"rows": v.get("rows") or {}, "industry": v.get("industry"), "industry_ly": v.get("industry_ly"),
@@ -294,8 +329,8 @@ def save_month(month, rows, sources=None, industry=None, industry_ly=None, user=
         u, ly = num(r.get("units"), names[k]), num(r.get("ly"), names[k])
         if u is not None:
             clean[k] = {"units": u, "ly": ly}
-    if len(clean) < 3:
-        raise ValueError("Enter at least 3 %s' sales for the month." % cfg["noun"])
+    if not clean:
+        raise ValueError("Enter at least one of the %s' sales for the month." % cfg["noun"])
     src = []
     for s in (sources or [])[:5]:
         if isinstance(s, (list, tuple)) and len(s) == 2 and str(s[1]).startswith("http"):

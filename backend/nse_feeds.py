@@ -36,6 +36,10 @@ _SKIP_MEETS = re.compile(r"audio|video|recording|transcript", re.I)      # BSE l
 AUTO_SALES_SYMBOLS = {"MARUTI", "TMPV", "TATAMOTORS", "M&M", "HYUNDAI",
                       "HEROMOTOCO", "TVSMOTOR", "BAJAJ-AUTO", "EICHERMOT", "ATHERENERG"}
 _AUTO_SALES = re.compile(r"\bsales\b|business update|despatch|dispatch", re.I)
+# Many makers file their monthly numbers as a plain "Press Release" / "Updates" with no
+# word about sales in the text NSE shows (Hyundai does this). In the first 3 days of a
+# month such a filing from a vehicle maker is almost always the sales release.
+_AUTO_PLAIN = re.compile(r"press release|^updates?$|general updates?|media release", re.I)
 
 _lock = threading.RLock()
 _poller = {"started": False}
@@ -86,8 +90,13 @@ def parse_rss(xml_bytes):
 def classify(item):
     """Which Corporate Actions tab an NSE announcement belongs to (or None)."""
     text = (item.get("subject") or "") + " " + (item.get("headline") or "")
-    if item.get("symbol") in AUTO_SALES_SYMBOLS and _AUTO_SALES.search(text):
-        return "autosales"
+    if item.get("symbol") in AUTO_SALES_SYMBOLS:
+        if _AUTO_SALES.search(text):
+            return "autosales"
+        pub = item.get("pub") or ""
+        if len(pub) >= 10 and pub[8:10] in ("01", "02", "03") and (
+                _AUTO_PLAIN.search((item.get("subject") or "").strip()) or _AUTO_PLAIN.search(item.get("headline") or "")):
+            return "autosales"
     for feed in ("orders", "meets", "press"):
         if FEED_RULES[feed].search(text):
             if feed == "meets" and _SKIP_MEETS.search(item.get("subject") or ""):
