@@ -223,6 +223,35 @@ def refresh(force=False, max_age=180):
         return store
 
 
+_bg_refresh = {"running": False}
+
+
+def refresh_soon(max_age=180, wait_if_older=2 * 3600):
+    """For page requests: answer from the saved copy and, if it's older than max_age, read
+    NSE again in the background instead of making the visitor wait. Only waits (reads now)
+    when the saved copy is missing or very old (e.g. right after a restart)."""
+    store = _load()
+    age = time.time() - (store.get("ts") or 0)
+    if age < max_age:
+        return store
+    if age > wait_if_older:
+        return refresh(max_age=max_age)
+    with _lock:
+        if _bg_refresh["running"]:
+            return store
+        _bg_refresh["running"] = True
+
+    def go():
+        try:
+            refresh(max_age=max_age)
+        except Exception as e:
+            print(f"[NSE] background refresh failed: {e}")
+        finally:
+            _bg_refresh["running"] = False
+    threading.Thread(target=go, daemon=True, name="nse-feeds-soon").start()
+    return store
+
+
 def _poll_loop():
     while True:
         n = now_ist()

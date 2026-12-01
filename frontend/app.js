@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v72',
+    VERSION: 'v73',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -139,8 +139,14 @@ const app = {
             if (this._timer) clearInterval(this._timer);
             this.poll();
             this._timer = setInterval(() => this.poll(), this.POLL_MS);
+            if (!this._visHooked) {
+                this._visHooked = true;
+                document.addEventListener('visibilitychange', () => { if (!document.hidden) this.poll(); });
+            }
         },
         async poll() {
+            if (document.hidden && this._polledOnce) return;      // background tab: skip; catches up when shown
+            this._polledOnce = true;
             // Only signed-in users get alerts (per-account, server-enforced too).
             if (!(typeof Auth !== 'undefined' && Auth.user && Auth.user())) {
                 this._render([]); return;
@@ -4996,4 +5002,7 @@ const app = {
     }
 };
 
-window.onload = () => app.init();
+// Start as soon as the page's HTML and our scripts are ready. (Waiting for window "load"
+// also waited for the ad script, Google sign-in script, fonts and images to finish.)
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => app.init());
+else app.init();

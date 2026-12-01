@@ -15,6 +15,32 @@ if USE_MONGO:
         print(f"Failed to connect to MongoDB: {e}")
         USE_MONGO = False # Fallback if connection code fails
 
+def _ensure_mongo_indexes():
+    """Every lookup here filters on these fields. Without an index MongoDB reads the whole
+    collection each time (usage_daily gets a write on every page view and keeps growing).
+    Non-unique, so existing data can never make this fail; runs once in the background."""
+    specs = [
+        ("screener_results", [("market", 1)]),
+        ("usage_daily", [("day", 1), ("visitor", 1)]),
+        ("usage_pages", [("day", 1), ("page", 1)]),
+        ("paper_docs", [("key", 1)]),
+        ("alert_actions", [("user_id", 1), ("alert_id", 1)]),
+        ("watchlist", [("user_id", 1), ("ticker", 1)]),
+        ("users", [("email", 1)]),
+        ("consents", [("email", 1)]),
+        ("chartink_scanners", [("user_id", 1), ("url", 1)]),
+    ]
+    for col, keys in specs:
+        try:
+            db.get_collection(col).create_index(keys, background=True)
+        except Exception as e:
+            print(f"[DB] index on {col} skipped: {e}")
+
+
+if USE_MONGO and os.environ.get("MW_NO_POLLERS") != "1":
+    import threading as _th
+    _th.Thread(target=_ensure_mongo_indexes, daemon=True, name="mongo-indexes").start()
+
 if not USE_MONGO:
     import sqlite3
     DATABASE_FILE = 'watchlist.db'
@@ -256,11 +282,29 @@ def list_user_consents():
     return out
 
 
+# Saved results / feed stores are read far more often than written (the NSE filings store
+# is read by several pages on every visit). Keep the raw JSON text of recent reads in
+# memory for a short while so a page doesn't wait on a database round trip each time.
+# Every read still returns a fresh object, and a save here updates the copy at once.
+import threading as _threading
+_blob_cache = {}                 # market -> (results_json, updated_at, read_at)
+_blob_lock = _threading.Lock()
+BLOB_CACHE_SECONDS = 30
+
+
+def _blob_put(market, results_json, updated_at):
+    import time as _t
+    with _blob_lock:
+        _blob_cache[market] = (results_json, updated_at, _t.time())
+
+
 def save_screener_results(market, data):
     """Save screener scan results to database."""
     import json
     updated_at = datetime.now().strftime("%d %b %Y  %H:%M:%S")
     results_json = json.dumps(data)
+    with _blob_lock:
+        _blob_cache.pop(market, None)
 
     if USE_MONGO:
         screener_col = db.get_collection("screener_results")
@@ -269,6 +313,7 @@ def save_screener_results(market, data):
             {"$set": {"results_json": results_json, "updated_at": updated_at}},
             upsert=True
         )
+        _blob_put(market, results_json, updated_at)
     else:
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -286,11 +331,18 @@ def save_screener_results(market, data):
 def get_screener_results(market):
     """Get last saved screener results from database."""
     import json
+    import time as _t
+
+    with _blob_lock:
+        hit = _blob_cache.get(market)
+    if hit and _t.time() - hit[2] < BLOB_CACHE_SECONDS:
+        return (json.loads(hit[0]) if hit[0] is not None else None), hit[1]
 
     if USE_MONGO:
         screener_col = db.get_collection("screener_results")
         doc = screener_col.find_one({"market": market}, {"_id": 0})
         if doc:
+            _blob_put(market, doc["results_json"], doc["updated_at"])
             return json.loads(doc["results_json"]), doc["updated_at"]
         return None, None
     else:

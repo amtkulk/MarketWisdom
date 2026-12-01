@@ -42,6 +42,53 @@ app.json = _SafeJSONProvider(app)
 # Enable CORS for all routes so the React frontend can talk to this API
 CORS(app)
 
+# ── Speed: compress responses + let browsers keep static files ─────────────
+# app.js alone is ~400 KB; gzip/brotli makes it ~5× smaller on the wire, and API JSON
+# shrinks the same way. (flask-compress was already in requirements but never switched on.)
+try:
+    from flask_compress import Compress
+    _algos = []
+    try:
+        import brotli  # noqa: F401
+        _algos.append("br")
+    except ImportError:
+        pass
+    _algos.append("gzip")
+    app.config.update(
+        COMPRESS_ALGORITHM=_algos,
+        COMPRESS_LEVEL=6, COMPRESS_BR_LEVEL=5,
+        COMPRESS_MIN_SIZE=1024,
+        COMPRESS_MIMETYPES=["text/html", "text/css", "text/plain", "text/xml", "application/xml",
+                            "text/javascript", "application/javascript", "application/json",
+                            "application/manifest+json", "image/svg+xml"],
+    )
+    Compress(app)
+except Exception as _e:
+    print(f"[Speed] compression off: {_e}")
+
+_STATIC_EXT_LONG = (".js", ".css")
+_STATIC_EXT_MEDIA = (".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".gif", ".woff2", ".woff")
+
+
+@app.after_request
+def _cache_headers(resp):
+    """Versioned files (app.js?v=72) never change, so browsers keep them for a year; a new
+    release changes the ?v= and fetches the new file. Images keep a week. The page itself
+    and the service worker are always re-checked so a release shows up at once."""
+    try:
+        p = request.path.lower()
+        if p.startswith("/api/") or resp.status_code not in (200, 304):
+            return resp
+        if p.endswith(_STATIC_EXT_LONG) and request.args.get("v"):
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif p.endswith(_STATIC_EXT_MEDIA):
+            resp.headers["Cache-Control"] = "public, max-age=604800"
+        elif p.endswith((".js", ".css", ".json", ".html", ".xml", ".txt")) or p == "/" or "." not in p.rsplit("/", 1)[-1]:
+            resp.headers["Cache-Control"] = "no-cache"
+    except Exception:
+        pass
+    return resp
+
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "") # Fetch from environment (GitHub Secrets/App Runner Env)
 
 # Initialize SQLite database
@@ -67,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v72"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v73"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -418,25 +465,73 @@ def _is_empty_result(val):
             return True
     return False
 
-def cached(ttl_seconds, cache_empty=False):
+_key_locks   = {}          # key -> Lock: only one thread fetches a given key at a time
+_refreshing  = set()       # keys being refreshed in the background right now
+
+
+def _key_lock(key):
+    with _cache_lock:
+        lk = _key_locks.get(key)
+        if lk is None:
+            lk = _key_locks[key] = _threading.Lock()
+        return lk
+
+
+def cached(ttl_seconds, cache_empty=False, stale_for=None):
+    """TTL cache with two speed-ups:
+      * stale-while-revalidate: for a while after the TTL runs out (3× the TTL, max 6 h) the
+        last value is served instantly and a background thread fetches the new one, so a
+        visitor almost never waits on Yahoo / NSE / Gemini;
+      * single-flight: when there's nothing usable, only one request fetches; others asking
+        for the same thing at the same moment wait for that result instead of repeating it."""
+    stale_max = ttl_seconds + (stale_for if stale_for is not None else min(ttl_seconds * 2, 6 * 3600))
+
     def decorator(fn):
+        def store(key, result, ts):
+            if cache_empty or not _is_empty_result(result):
+                with _cache_lock:
+                    _cache_store[key] = (result, ts)
+
+        def refresh_bg(key, args, kwargs):
+            try:
+                with _key_lock(key):
+                    store(key, fn(*args, **kwargs), time.time())
+            except Exception as e:
+                print(f"[Cache] background refresh of {fn.__name__} failed: {e}")
+            finally:
+                with _cache_lock:
+                    _refreshing.discard(key)
+
         def wrapper(*args, **kwargs):
             key = (fn.__name__, args, tuple(sorted(kwargs.items())))
             now = time.time()
             with _cache_lock:
                 entry = _cache_store.get(key)
-                if entry is not None:
-                    value, ts = entry
-                    if now - ts < ttl_seconds:
-                        return value
-            # Compute outside the lock so slow fetches don't block other keys.
-            result = fn(*args, **kwargs)
-            if cache_empty or not _is_empty_result(result):
+            if entry is not None:
+                value, ts = entry
+                age = now - ts
+                if age < ttl_seconds:
+                    return value
+                if age < stale_max:
+                    with _cache_lock:
+                        start = key not in _refreshing
+                        _refreshing.add(key)
+                    if start:
+                        _threading.Thread(target=refresh_bg, args=(key, args, kwargs), daemon=True,
+                                          name="cache-" + fn.__name__).start()
+                    return value
+            # Nothing usable: fetch now (one thread per key; the others wait and reuse it).
+            with _key_lock(key):
                 with _cache_lock:
-                    _cache_store[key] = (result, now)
-            return result
+                    entry = _cache_store.get(key)
+                if entry is not None and time.time() - entry[1] < ttl_seconds:
+                    return entry[0]
+                result = fn(*args, **kwargs)
+                store(key, result, time.time())
+                return result
         wrapper.__name__ = fn.__name__
         wrapper.__doc__  = fn.__doc__
+        wrapper.__wrapped__ = fn
         return wrapper
     return decorator
 
@@ -464,6 +559,7 @@ def fetch_quote_nse(ticker):
     return None, None, None
 
 
+@cached(120)            # price via NSE, else Yahoo (two history calls): 2 min
 def fetch_live_price(ticker):
     # Fast path: NSE's official quote endpoint.
     p, hi, lo = fetch_quote_nse(ticker)
@@ -1324,8 +1420,38 @@ def _get_nse_cookies(session_headers):
         _nse_cookie_cache["ts"]     = now
     return cookie_str
 
+# www.nseindia.com often refuses cloud servers. When it does, every call used to wait for
+# the 3 s timeouts (cookie + request) before the Yahoo fallback ran, on every page view.
+# After 3 refusals in a row we stop asking for 10 minutes, then try again once.
+_nse_breaker = {"fails": 0, "open_until": 0.0}
+NSE_BREAKER_FAILS = 3
+NSE_BREAKER_SECONDS = 600
+
+
+def _nse_blocked():
+    return time.time() < _nse_breaker["open_until"]
+
+
+def _nse_result(ok, err=None):
+    import urllib.error
+    with _nse_cookie_lock:
+        if ok:
+            _nse_breaker["fails"] = 0
+            return
+        # A 404 for one bad symbol says nothing about NSE being reachable.
+        if isinstance(err, urllib.error.HTTPError) and err.code not in (401, 403, 429, 503):
+            return
+        _nse_breaker["fails"] += 1
+        if _nse_breaker["fails"] >= NSE_BREAKER_FAILS:
+            _nse_breaker["open_until"] = time.time() + NSE_BREAKER_SECONDS
+            _nse_breaker["fails"] = NSE_BREAKER_FAILS - 1      # one more failure re-opens it
+            print(f"[NSE] www.nseindia.com not answering; skipping it for {NSE_BREAKER_SECONDS // 60} min")
+
+
 def get_nse_data(endpoint):
     import urllib.request, urllib.error
+    if _nse_blocked():
+        return None
     session_headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120",
         "Accept":          "application/json, text/plain, */*",
@@ -1345,11 +1471,14 @@ def get_nse_data(endpoint):
             raw = r.read()
             if r.headers.get("Content-Encoding") == "gzip":
                 raw = gzip.decompress(raw)
-            return json.loads(raw.decode("utf-8"))
+            out = json.loads(raw.decode("utf-8"))
+        _nse_result(True)
+        return out
     except Exception as e:
         # On failure, drop cached cookies so the next call re-handshakes.
         with _nse_cookie_lock:
             _nse_cookie_cache["cookie"] = None
+        _nse_result(False, e)
         return None
 
 def _pcr_sigfmt(ce_oi, pe_oi, exp):
@@ -1843,6 +1972,7 @@ WAR_CONFLICTS = [
     {"key": "ukraine", "flag": "🇺🇦", "title": "Russia · Ukraine",        "query": "Russia Ukraine war when:7d",          "color": "#3b82f6"},
 ]
 
+@cached(60, stale_for=120)   # 1 min; a repeat open is instant and fetches newer headlines behind the scenes
 def fetch_war_news_rss():
     """Live war news from Google News RSS — both conflicts fetched in parallel."""
     import concurrent.futures
@@ -1926,10 +2056,14 @@ def fetch_telegram_messages(channel_name="marketwisdom_official"):
     except Exception as e:
         return {"error": str(e)}
 
+@cached(60, stale_for=120)
+def _telegram_feed_data(channel):
+    return fetch_telegram_messages(channel)
+
+
 @app.route('/api/telegram_feed', methods=['GET'])
 def telegram_feed():
-    data = fetch_telegram_messages("marketwisdom_official")
-    return jsonify(data)
+    return jsonify(_telegram_feed_data("marketwisdom_official"))
 
 
 
@@ -2263,7 +2397,7 @@ def api_global_market():
                 except Exception:
                     return d
 
-            market = safe(f_mkt, {}) or {}
+            market = dict(safe(f_mkt, {}) or {})      # copy: don't write into the cached dict
             market["news"]      = safe(f_news, [])
             market["events"]    = safe(f_evt, [])
             market["timestamp"] = datetime.now().strftime("%d %b %Y  %H:%M:%S")
@@ -2874,6 +3008,7 @@ def fetch_vix_support_resistance(nifty_price):
         print("VIX error:", traceback.format_exc())
         return None
 
+@cached(120)
 def _india_vix_pair():
     """Return (current_vix, prev_close_vix) so VIX can be fetched in parallel."""
     try:
@@ -3212,6 +3347,8 @@ from nse_api import get_option_chain
 @app.route("/api/nse/option_chain")
 def api_nse_option_chain():
     symbol = request.args.get("symbol", "NIFTY")
+    if _nse_blocked():
+        return jsonify({"error": "NSE's website isn't answering our server right now. Please try again in a few minutes."}), 400
     data = get_option_chain(symbol)
     if "error" in data:
         return jsonify(data), 400
@@ -3629,9 +3766,7 @@ def fetch_telegram_messages(channel_name="marketwisdom_official"):
 @app.route("/api/telegram_feed")
 def api_telegram_feed():
     # Use the public channel provided by the user
-    channel = "marketwisdom_official"
-    data = fetch_telegram_messages(channel)
-    return jsonify(data)
+    return jsonify(_telegram_feed_data("marketwisdom_official"))
 
 # ══════════════════════════════════════════════════════════════
 #  REITs / InvITs  — list, live quotes, announcements & dividend ex-dates
@@ -3883,14 +4018,85 @@ def api_alerts_action():
     return jsonify({"ok": True, "snooze_until": snooze_until})
 
 
+# ── Frontend files, compressed once and kept in memory ────────────────────
+# Each file is read and compressed (brotli + gzip) the first time it's asked for and again
+# only when it changes on disk, so visitors get the small version without the server
+# re-compressing 400 KB of JavaScript on every request. ETag/If-None-Match → 304.
+import hashlib as _hashlib
+import mimetypes as _mimetypes
+from flask import Response as _Response, abort as _abort
+
+_FRONTEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend"))
+_COMPRESSIBLE_EXT = {".js", ".css", ".html", ".svg", ".json", ".xml", ".txt", ".webmanifest"}
+_static_mem = {}
+_static_lock = _threading.Lock()
+
+
+def _static_entry(full):
+    st = os.stat(full)
+    ent = _static_mem.get(full)
+    if ent and ent["mtime"] == st.st_mtime and ent["size"] == st.st_size:
+        return ent
+    with open(full, "rb") as fh:
+        data = fh.read()
+    gz = br = None
+    if os.path.splitext(full)[1].lower() in _COMPRESSIBLE_EXT and len(data) > 1024:
+        import gzip as _gzip
+        gz = _gzip.compress(data, 9)
+        try:
+            import brotli as _brotli
+            br = _brotli.compress(data, quality=11)
+        except Exception:
+            br = None
+    ent = {"mtime": st.st_mtime, "size": st.st_size, "data": data, "gz": gz, "br": br,
+           "etag": _hashlib.md5(data).hexdigest()[:20]}
+    with _static_lock:
+        _static_mem[full] = ent
+    return ent
+
+
+def _send_static(rel, mimetype=None):
+    full = os.path.abspath(os.path.join(_FRONTEND_DIR, rel))
+    if not full.startswith(_FRONTEND_DIR + os.sep) or not os.path.isfile(full):
+        _abort(404)
+    ent = _static_entry(full)
+    ae = (request.headers.get("Accept-Encoding") or "").lower()
+    enc, body = None, ent["data"]
+    if ent["br"] and "br" in ae:
+        enc, body = "br", ent["br"]
+    elif ent["gz"] and "gzip" in ae:
+        enc, body = "gzip", ent["gz"]
+    mt = mimetype or _mimetypes.guess_type(full)[0] or "application/octet-stream"
+    resp = _Response(body, mimetype=mt)
+    if enc:
+        resp.headers["Content-Encoding"] = enc
+    if ent["gz"]:
+        resp.headers["Vary"] = "Accept-Encoding"
+    resp.set_etag(ent["etag"] + ("-" + enc if enc else ""))
+    resp.last_modified = ent["mtime"]
+    return resp.make_conditional(request)
+
+
+def _warm_static():
+    for f in ("index.html", "app.js", "style.css", "api.js", "auth.js", "components.js", "daytrader.js", "paper.js"):
+        try:
+            _static_entry(os.path.join(_FRONTEND_DIR, f))
+        except Exception:
+            pass
+
+
+if os.environ.get("MW_NO_POLLERS") != "1":
+    _threading.Thread(target=_warm_static, daemon=True, name="static-warm").start()
+
+
 @app.route("/")
 def index():
-    return send_from_directory("../frontend", "index.html")
+    return _send_static("index.html")
 
 
 @app.route("/privacy")
 def privacy_alias():
-    return send_from_directory("../frontend", "privacy.html")
+    return _send_static("privacy.html")
 
 
 @app.route("/.well-known/assetlinks.json")
@@ -3916,10 +4122,10 @@ def sitemap_xml():
 @app.route("/<path:path>")
 def serve_frontend(path):
     # Serve static file if it exists, otherwise fallback to index.html
-    static_path = os.path.join(os.path.dirname(__file__), "..", "frontend", path)
-    if os.path.exists(static_path) and os.path.isfile(static_path):
-        return send_from_directory(os.path.join("..", "frontend"), path)
-    return send_from_directory(os.path.join("..", "frontend"), "index.html")
+    static_path = os.path.abspath(os.path.join(_FRONTEND_DIR, path))
+    if static_path.startswith(_FRONTEND_DIR + os.sep) and os.path.isfile(static_path):
+        return _send_static(path)
+    return _send_static("index.html")
 
 # Day Trader Scanner page: its own endpoints (/api/daytrader/*), separate from the screeners.
 from daytrader_routes import daytrader_bp

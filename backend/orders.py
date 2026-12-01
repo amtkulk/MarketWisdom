@@ -1950,7 +1950,10 @@ def get_raw_view(feed="orders", force=False):
     try:
         import nse_feeds
         nse_feeds.ensure_poller()
-        nse_feeds.refresh(max_age=60 if force else 180)
+        if force:
+            nse_feeds.refresh(max_age=60)
+        else:
+            nse_feeds.refresh_soon(max_age=180)      # don't make the visitor wait on NSE
     except Exception as e:
         print(f"[Corp] NSE refresh failed: {e}")
     if CORP_SOURCE != "both":
