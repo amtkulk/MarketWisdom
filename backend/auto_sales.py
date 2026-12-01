@@ -70,10 +70,14 @@ SEED = {
                 "sources": [["Autocar India", "https://www.autocarindia.com/car-news/october-2026-car-sales-tata-retains-second-place-441189"],
                             ["Business Today", "https://www.businesstoday.in/auto/story/festive-boom-maruti-mahindra-tata-motors-hyundai-post-record-domestic-sales-in-october-565002-2026-11-01"]]},
     # Coming in on 1 Dec 2026 (shown as "early numbers" until most carmakers have reported).
-    "2026-11": {"rows": {"hyundai": _S(51850, 50340), "mahindra": _S(56424, 56336)},
-                "sources": [["Autopunditz (Hyundai)", "https://www.autopunditz.com/post/hyundai-india-sales-november-2026"],
-                            ["Business Upturn (Mahindra)", "https://businessupturn.com/business/mahindra-mahindra-reports-robust-vehicle-sales-in-november-2026/"]],
-                "updated_at": "01 Dec 2026 12:30"},
+    "2026-11": {"rows": {"maruti": _S(189123, 170971), "tata": _S(60358, 57436), "mahindra": _S(56424, 56336),
+                         "hyundai": _S(51850, 50340), "kia": _S(27402, 25489), "toyota": _S(25283, 30085),
+                         "mg": _S(8708, 5754), "honda": _S(6047, 5204), "renault": _S(4073, 3662), "nissan": _S(2726)},
+                "note": "Maruti's November figure is passenger vehicles only (cars, UVs and Eeco; its 1,92,021 'total domestic' also counts Super Carry LCVs).",
+                "sources": [["Autocar India", "https://www.autocarindia.com/industry/november-2026-car-sales-pv-sales-grow-105-percent-yoy-441469"],
+                            ["Business Upturn (Maruti)", "https://businessupturn.com/business/maruti-suzuki-reports-total-sales-of-235-478-units-in-november-2026/"],
+                            ["Rushlane (Honda)", "https://www.rushlane.com/honda-car-sales-grow-16-in-nov-2026-ahead-of-alpha-ev-debut-12562565.html"]],
+                "updated_at": "01 Dec 2026 20:45"},
 }
 
 # ── two-wheelers ──────────────────────────────────────────────────────────
@@ -135,10 +139,18 @@ SEED_2W = {
                             ["Autopunditz", "https://www.autopunditz.com/post/two-wheeler-sales-october-2026-dispatches-market-share"],
                             ["Rushlane", "https://www.rushlane.com/two-wheeler-sales-oct-2026-hero-honda-tvs-bajaj-suzuki-royal-enfield-12560495.html"]]},
     # Coming in from 1 Dec 2026; the rest is added automatically as makers publish.
-    "2026-11": {"rows": {"ola": _S(8771, 8886)},
+    "2026-11": {"rows": {"hero": _S(529066, 570520), "honda": _S(530197, 533663), "tvs": _S(400526, 365608),
+                         "bajaj": _S(180333, 202510), "re": _S(101926, 90405), "suzuki": _S(95871, 96360),
+                         "ola": _S(8771, 8886)},
                 "note": "Ola Electric's November figures are early VAHAN counts (late registrations can still be added); November 2025 is worked back from its reported change.",
-                "sources": [["ElecTree (Ola, VAHAN)", "https://evelectree.com/article/electric-two-wheeler-sales-november-2026-1397"]],
-                "updated_at": "01 Dec 2026 13:00"},
+                "sources": [["Autocar Professional (Hero)", "https://www.autocarpro.in/news/hero-motocorp-dispatches-fall-8-percent-in-november-total-fy27-figures-up-12-percent-136285"],
+                            ["Upstox live blog (Honda)", "https://upstox.com/news/market-news/stocks/november-auto-sales-2026-live-updates-maruti-suzuki-hyundai-m-and-m-tata-motors-pv-eicher-motors-force-tvs-hero-moto-corp-share-price/liveblog-204209/"],
+                            ["The Bike Junction (TVS)", "https://thebikejunction.com/news/tvs-two-wheeler-sales-november-2026"],
+                            ["Business Upturn (Bajaj)", "https://businessupturn.com/business/bajaj-auto-reports-november-2026-sales-with-11-drop-in-domestic-two-wheeler-sales/"],
+                            ["Business Upturn (Royal Enfield)", "https://businessupturn.com/business/royal-enfield-november-2026-sales-rise-10-to-1-10-lakh-units-domestic-sales-grow-13/"],
+                            ["Autocar Professional (Suzuki)", "https://www.autocarpro.in/news/suzuki-motorcycle-india-dispatches-dip-48-percent-in-november-136286"],
+                            ["ElecTree (Ola, VAHAN)", "https://evelectree.com/article/electric-two-wheeler-sales-november-2026-1397"]],
+                "updated_at": "01 Dec 2026 20:45"},
 }
 
 SEGMENTS = {
@@ -183,6 +195,17 @@ def all_months(store=None, seg="pv"):
     for k, v in (store.get("months") or {}).items():
         if v.get("deleted"):
             months.pop(k, None)
+        elif k in months and not v.get("updated_by"):
+            # Saved only by the automatic collector: keep its numbers, and still show seed
+            # figures for makers it hasn't got (the seed can be newer than the saved copy).
+            seed = months[k]
+            rows = dict(seed.get("rows") or {})
+            rows.update({rk: rv for rk, rv in (v.get("rows") or {}).items() if rv and rv.get("units")})
+            src = [list(x) for x in (seed.get("sources") or [])]
+            src += [list(x) for x in (v.get("sources") or []) if list(x) not in src]
+            months[k] = dict(seed, **{kk: vv for kk, vv in v.items() if kk not in ("rows", "sources")})
+            months[k]["rows"], months[k]["sources"] = rows, src[:12]
+            months[k].pop("prev_only", None) if not seed.get("prev_only") else None
         else:
             months[k] = v
     return months
