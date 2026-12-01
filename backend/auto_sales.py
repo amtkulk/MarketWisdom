@@ -81,44 +81,60 @@ COMPANIES_2W = [
     ("suzuki", "Suzuki Motorcycle",        None,         "#7c3aed"),
     ("yamaha", "Yamaha",                   None,         "#db2777"),
     ("ather",  "Ather Energy",             "ATHERENERG", "#16a34a"),
+    ("ola",    "Ola Electric",             "OLAELEC",    "#111827"),
 ]
+# Ola Electric doesn't publish monthly factory dispatches, so its figures are VAHAN
+# registrations (vehicles registered to buyers). Shown for comparison but kept out of
+# the total and the market-share column, which are dispatch-based.
+RETAIL_ONLY_2W = {"ola"}
 
 # Domestic two-wheeler dispatches (motorcycles + scooters + mopeds, incl. electric).
 SEED_2W = {
     "2026-06": {"prev_only": True, "rows": {"hero": _S(502890), "honda": _S(468956), "tvs": _S(411014), "bajaj": _S(166956),
-                                            "suzuki": _S(91264), "re": _S(102930), "yamaha": _S(66573), "ather": _S(31063)},
+                                            "suzuki": _S(91264), "re": _S(102930), "yamaha": _S(66573), "ather": _S(31063),
+                                            "ola": _S(16144)},
                 "sources": [["Autocar India", "https://www.autocarindia.com/industry/bike-and-scooter-sales-report-uptick-in-july-2026-440378"]]},
     "2026-07": {"rows": {"hero": _S(501403, 412397), "honda": _S(476436, 466331), "tvs": _S(437394, 308720),
                          "bajaj": _S(165747, 139279), "suzuki": _S(123216, 96029), "re": _S(105317, 76254),
-                         "yamaha": _S(72579, 50365), "ather": _S(31044, 15096)},
+                         "yamaha": _S(72579, 50365), "ather": _S(31044, 15096),
+                         "ola": _S(14106, 18449)},
                 "industry": 1923483, "industry_ly": 1569120,
-                "sources": [["Autocar India", "https://www.autocarindia.com/industry/bike-and-scooter-sales-report-uptick-in-july-2026-440378"],
+                "note": "Ola Electric's July 2025 figure is worked back from its reported growth.",
+                "sources": [["DriveSpark (Ola, VAHAN)", "https://www.drivespark.com/two-wheelers/2026/electric-two-wheeler-sales-july-2026-ev-share-crosses-11-percent-087919.html"],
+                            ["Autocar India", "https://www.autocarindia.com/industry/bike-and-scooter-sales-report-uptick-in-july-2026-440378"],
                             ["Autopunditz", "https://www.autopunditz.com/post/two-wheeler-sales-july-2026-hero-honda-tvs-bajaj-suzuki"]]},
     "2026-08": {"rows": {"hero": _S(542305, 519139), "honda": _S(517329, 481021), "tvs": _S(433796, 368862),
                          "bajaj": _S(201898, 184109), "suzuki": _S(103118, 91629), "re": _S(114204, 102876),
-                         "yamaha": _S(68796, 60413), "ather": _S(29694, 22757)},
+                         "yamaha": _S(68796, 60413), "ather": _S(29694, 22757),
+                         "ola": _S(13916, 19464)},
                 "industry": 2034698, "industry_ly": 1841914,
-                "sources": [["Autopunditz", "https://www.autopunditz.com/post/two-wheeler-sales-august-2026"],
+                "sources": [["Autopunditz (Ola, VAHAN)", "https://www.autopunditz.com/post/electric-two-wheeler-sales-august-2026"],
+                            ["Autopunditz", "https://www.autopunditz.com/post/two-wheeler-sales-august-2026"],
                             ["Rushlane", "https://www.rushlane.com/two-wheeler-sales-aug-2026-hero-honda-tvs-bajaj-suzuki-royal-enfield-12555175.html"]]},
     "2026-09": {"rows": {"hero": _S(739432, 647591), "honda": _S(636768, 505693), "tvs": _S(482073, 413279),
                          "bajaj": _S(239771, 273188), "suzuki": _S(108806, 105886), "re": _S(121326, 113573),
-                         "yamaha": _S(80782, 73307), "ather": _S(30121, 25137)},
+                         "yamaha": _S(80782, 73307), "ather": _S(30121, 25137),
+                         "ola": _S(13452, 13862)},
                 "industry": 2463103, "industry_ly": 2170100,
-                "sources": [["Autopunditz", "https://www.autopunditz.com/post/two-wheeler-sales-september-2026-1"],
+                "sources": [["Autopunditz (Ola, VAHAN)", "https://www.autopunditz.com/post/electric-two-wheeler-sales-september-2026"],
+                            ["Autopunditz", "https://www.autopunditz.com/post/two-wheeler-sales-september-2026-1"],
                             ["Autocar India", "https://www.autocarindia.com/industry/september-2026-two-wheeler-sales-hero-reclaims-top-spot-440944"]]},
     # Oct 2025 per maker (except Hero) worked back from each maker's reported growth %.
     "2026-10": {"rows": {"hero": _S(705084, 604829), "honda": _S(664831, 598947), "tvs": _S(514764, 421627),
                          "bajaj": _S(292885, 266477), "suzuki": _S(124599, 103488), "re": _S(121527, 116842),
-                         "yamaha": _S(91151, 68380), "ather": _S(33786, 25830)},
+                         "yamaha": _S(91151, 68380), "ather": _S(33786, 25830),
+                         "ola": _S(12096, 16439)},
                 "industry": 2577810, "industry_ly": 2220345,
-                "note": "October 2025 figures (except Hero) are worked back from each maker's reported growth.",
-                "sources": [["Autopunditz", "https://www.autopunditz.com/post/two-wheeler-sales-october-2026-dispatches-market-share"],
+                "note": "October 2025 figures (except Hero and Ola) are worked back from each maker's reported growth.",
+                "sources": [["Autocar Professional (Ola, VAHAN)", "https://www.autocarpro.in/analysis/diwali-comes-early-for-electric-2ws-october-sales-cross-223000-tvs-delivers-record-60429-units-135631"],
+                            ["Autopunditz", "https://www.autopunditz.com/post/two-wheeler-sales-october-2026-dispatches-market-share"],
                             ["Rushlane", "https://www.rushlane.com/two-wheeler-sales-oct-2026-hero-honda-tvs-bajaj-suzuki-royal-enfield-12560495.html"]]},
 }
 
 SEGMENTS = {
-    "pv": {"store_key": STORE_KEY, "companies": COMPANIES, "seed": SEED, "noun": "carmakers"},
-    "2w": {"store_key": "auto_sales_2w", "companies": COMPANIES_2W, "seed": SEED_2W, "noun": "two-wheeler makers"},
+    "pv": {"store_key": STORE_KEY, "companies": COMPANIES, "seed": SEED, "noun": "carmakers", "retail": set()},
+    "2w": {"store_key": "auto_sales_2w", "companies": COMPANIES_2W, "seed": SEED_2W, "noun": "two-wheeler makers",
+           "retail": RETAIL_ONLY_2W},
 }
 LISTED_SYMBOLS_2W = {c[2] for c in COMPANIES_2W if c[2]}
 
@@ -180,10 +196,11 @@ def build_view(today=None, store=None, filings=None, seg="pv"):
     today = today or dt.date.today()
     months = all_months(store, seg)
     shown = sorted(m for m, v in months.items() if not v.get("prev_only"))[-SHOW_MONTHS:]
+    retail = _seg(seg).get("retail") or set()
     cols = []
     for m in shown:
         v = months[m]
-        rows = v.get("rows") or {}
+        rows = {k: r for k, r in (v.get("rows") or {}).items() if k not in retail}      # totals: dispatches only
         tot = sum(r["units"] for r in rows.values() if r and r.get("units"))
         like = [(r["units"], r["ly"]) for r in rows.values() if r and r.get("units") and r.get("ly")]
         prev = months.get(_prev_month(m)) or {}
@@ -210,11 +227,12 @@ def build_view(today=None, store=None, filings=None, seg="pv"):
             u = r.get("units")
             cells.append({"units": u, "ly": r.get("ly"), "yoy": _pct(u, r.get("ly")),
                           "mom": _pct(u, pr.get("units")),
-                          "share": round(u / c["total"] * 100, 1) if u and c["total"] else None})
+                          "share": round(u / c["total"] * 100, 1) if u and c["total"] and key not in retail else None})
         if any(x["units"] for x in cells):
-            companies.append({"key": key, "name": name, "symbol": sym, "color": color, "cells": cells})
+            companies.append({"key": key, "name": name, "symbol": sym, "color": color, "cells": cells,
+                              "retail": key in retail})
     latest = cols[-1]["month"] if cols else None
-    companies.sort(key=lambda co: -(co["cells"][-1]["units"] or 0))
+    companies.sort(key=lambda co: (co["retail"], -(co["cells"][-1]["units"] or 0)))   # registrations-only rows last
 
     # next release = 1st of the month after the latest month's following month
     # (October's numbers come out on 1 November, so after October we wait for 1 December)
@@ -231,7 +249,7 @@ def build_view(today=None, store=None, filings=None, seg="pv"):
         "months": cols, "companies": companies, "latest": latest,
         "next_release": nxt, "due_now": due_now,
         "filings": filings if filings is not None else latest_filings(seg=seg),
-        "company_list": [{"key": k, "name": n, "symbol": s} for k, n, s, _ in _seg(seg)["companies"]],
+        "company_list": [{"key": k, "name": n, "symbol": s, "retail": k in retail} for k, n, s, _ in _seg(seg)["companies"]],
         "raw": {m: {"rows": v.get("rows") or {}, "industry": v.get("industry"), "industry_ly": v.get("industry_ly"),
                     "sources": v.get("sources") or []} for m, v in months.items()},
     }

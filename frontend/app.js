@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v74',
+    VERSION: 'v75',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -1833,7 +1833,7 @@ const app = {
             '2w': { tab: '🏍️ Two-wheelers', title: '🏍️ Two-Wheeler Sales Tracker', maker: 'Maker', makers: 'two-wheeler makers', what: 'two-wheeler',
                   intro: 'Domestic two-wheeler sales (motorcycles, scooters and mopeds, petrol and electric) by maker for the last 4 months. Makers publish the previous month\'s numbers on the <b>1st of every month</b>.',
                   noFilings: 'Hero MotoCorp, TVS Motor, Bajaj Auto, Eicher (Royal Enfield) and Ather file their monthly numbers on the 1st.',
-                  scope: 'Domestic two-wheelers only: motorcycles, scooters and mopeds, including electric ones. Exports are excluded. Royal Enfield is part of Eicher Motors. Honda, Suzuki and Yamaha are not listed in India.' },
+                  scope: 'Domestic two-wheelers only: motorcycles, scooters and mopeds, including electric ones. Exports are excluded. Royal Enfield is part of Eicher Motors. Honda, Suzuki and Yamaha are not listed in India. Ola Electric does not publish monthly dispatches, so its row shows <b>VAHAN registrations</b> (vehicles registered to buyers); it is not counted in the total or the market share.' },
         };
         let seg = 'pv';
         try { const sv = localStorage.getItem('mw_autosales_seg'); if (SEGS[sv]) seg = sv; } catch (e) {}
@@ -1921,7 +1921,7 @@ const app = {
                 + '</select></label></div>'
                 + '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px;min-width:380px"><thead><tr style="text-align:left;color:var(--text-secondary);font-size:11.5px;text-transform:uppercase">'
                 + '<th style="padding:6px">' + S().maker + '</th><th style="padding:6px">This month</th><th style="padding:6px">Same month last year</th></tr></thead><tbody>'
-                + data.company_list.map(c => '<tr><td style="padding:4px 6px;font-weight:600">' + esc(c.name) + '</td>'
+                + data.company_list.map(c => '<tr><td style="padding:4px 6px;font-weight:600">' + esc(c.name) + (c.retail ? '<div style="font-size:11px;font-weight:500;color:#a16207">VAHAN registrations</div>' : '') + '</td>'
                     + '<td style="padding:4px 6px"><input class="as-in" data-k="' + c.key + '" data-f="units" inputmode="numeric" placeholder="e.g. 1,80,000" style="width:100%;max-width:150px;padding:6px 8px;border:1px solid var(--border-color);border-radius:8px;font:inherit"></td>'
                     + '<td style="padding:4px 6px"><input class="as-in" data-k="' + c.key + '" data-f="ly" inputmode="numeric" style="width:100%;max-width:150px;padding:6px 8px;border:1px solid var(--border-color);border-radius:8px;font:inherit"></td></tr>').join('')
                 + '</tbody></table></div>'
@@ -1985,7 +1985,7 @@ const app = {
                    + '📅 <b>' + esc(nr.label) + ' numbers are out.</b> The official company filings are listed below. The table will move to ' + esc(nr.label) + ' once they are added.</div>';
             }
             // KPI tiles
-            const big = C.filter(c => (c.cells[li].units || 0) >= 20000 && c.cells[li].yoy !== null);
+            const big = C.filter(c => !c.retail && (c.cells[li].units || 0) >= 20000 && c.cells[li].yoy !== null);
             const best = big.slice().sort((a, b) => b.cells[li].yoy - a.cells[li].yoy)[0];
             const worst = big.slice().sort((a, b) => a.cells[li].yoy - b.cells[li].yoy)[0];
             const leader = C[0];
@@ -2008,7 +2008,8 @@ const app = {
             C.forEach(c => {
                 const lc = c.cells[li];
                 h += '<tr><td style="' + td + ';position:sticky;left:0;background:var(--bg-card)"><div style="display:flex;align-items:center;gap:7px"><span style="width:9px;height:9px;border-radius:3px;flex-shrink:0;background:' + c.color + '"></span><b style="color:var(--text-primary)">' + esc(c.name) + '</b></div>'
-                   + (c.symbol ? '<div style="font-size:11px;color:var(--text-secondary);margin:2px 0 0 16px">NSE: ' + esc(c.symbol) + app.stockLinks(c.symbol) + '</div>' : '') + '</td>'
+                   + (c.symbol ? '<div style="font-size:11px;color:var(--text-secondary);margin:2px 0 0 16px">NSE: ' + esc(c.symbol) + app.stockLinks(c.symbol) + '</div>' : '')
+                   + (c.retail ? '<div style="font-size:11px;color:#a16207;margin:2px 0 0 16px;font-weight:600">VAHAN registrations · not in total</div>' : '') + '</td>'
                    + c.cells.map((x, i) => '<td style="' + td + ';text-align:right"><div style="font-weight:' + (i === li ? 800 : 600) + ';color:var(--text-primary)">' + n(x.units) + '</div><div style="font-size:11.5px">' + (x.units ? pct(x.yoy) : '') + '</div></td>').join('')
                    + '<td style="' + td + ';text-align:right">' + pct(lc.mom) + '</td>'
                    + '<td style="' + td + ';text-align:right;font-weight:700">' + (lc.share !== null ? lc.share + '%' : '—') + '</td></tr>';
