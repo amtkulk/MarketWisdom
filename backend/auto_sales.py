@@ -134,6 +134,11 @@ SEED_2W = {
                 "sources": [["Autocar Professional (Ola, VAHAN)", "https://www.autocarpro.in/analysis/diwali-comes-early-for-electric-2ws-october-sales-cross-223000-tvs-delivers-record-60429-units-135631"],
                             ["Autopunditz", "https://www.autopunditz.com/post/two-wheeler-sales-october-2026-dispatches-market-share"],
                             ["Rushlane", "https://www.rushlane.com/two-wheeler-sales-oct-2026-hero-honda-tvs-bajaj-suzuki-royal-enfield-12560495.html"]]},
+    # Coming in from 1 Dec 2026; the rest is added automatically as makers publish.
+    "2026-11": {"rows": {"ola": _S(8771, 8886)},
+                "note": "Ola Electric's November figures are early VAHAN counts (late registrations can still be added); November 2025 is worked back from its reported change.",
+                "sources": [["ElecTree (Ola, VAHAN)", "https://evelectree.com/article/electric-two-wheeler-sales-november-2026-1397"]],
+                "updated_at": "01 Dec 2026 13:00"},
 }
 
 SEGMENTS = {
@@ -221,6 +226,13 @@ def build_view(today=None, store=None, filings=None, seg="pv"):
     # once with what's in so far ("partial"); KPI tiles and market share stay on the
     # last complete month until everyone has reported.
     order = sorted(m for m, v in months.items() if not v.get("prev_only"))
+    # From the 1st, show the month that's due as a column even before the first number is in.
+    if order:
+        due = dt.date(int(order[-1][:4]) + (order[-1][5:] == "12"), int(order[-1][5:]) % 12 + 1, 1).strftime("%Y-%m")
+        if _release_day(due) <= today < _release_day(due) + dt.timedelta(days=7):
+            months = dict(months)
+            months[due] = {"rows": {}, "sources": []}
+            order.append(due)
     partial = order[-1] if order and len(order) > 1 and not complete(order[-1]) else None
     full = [m for m in order if m != partial][-SHOW_MONTHS:]
     shown = full + ([partial] if partial else [])

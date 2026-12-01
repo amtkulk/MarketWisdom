@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v77',
+    VERSION: 'v78',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -2038,7 +2038,7 @@ const app = {
                    + '<td style="' + td + ';text-align:right;font-weight:700">' + (c.cells[ri].share !== null ? c.cells[ri].share + '%' : '—') + '</td></tr>';
             });
             h += '<tr><td style="' + td + ';border-top:2px solid var(--border-color);position:sticky;left:0;background:var(--bg-card)"><b>Total (' + (seg === 'pv' ? 'carmakers' : 'makers') + ' above)</b></td>'
-               + M.map((mo, i) => '<td style="' + td + ';border-top:2px solid var(--border-color);text-align:right"><div style="font-weight:800">' + n(mo.total) + '</div><div style="font-size:11.5px">' + pct(mo.total_yoy) + '</div>'
+               + M.map((mo, i) => '<td style="' + td + ';border-top:2px solid var(--border-color);text-align:right"><div style="font-weight:800">' + (mo.total ? n(mo.total) : '—') + '</div><div style="font-size:11.5px">' + (mo.total ? pct(mo.total_yoy) : '') + '</div>'
                     + (mo.partial ? '<div style="font-size:10.5px;color:#a16207">so far (' + mo.reported + ' of ' + mo.expected + ')</div>' : '') + '</td>').join('')
                + '<td style="' + td + ';border-top:2px solid var(--border-color);text-align:right">' + pct(M[li].total_mom) + '</td><td style="' + td + ';border-top:2px solid var(--border-color);text-align:right;font-weight:700">100%</td></tr>';
             const ind = M.filter(mo => mo.industry);
