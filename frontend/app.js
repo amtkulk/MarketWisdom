@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v76',
+    VERSION: 'v77',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -1913,7 +1913,13 @@ const app = {
             const months = Object.keys(data.raw || {}).sort();
             const next = data.next_release ? data.next_release.month : '';
             const opts = [next].concat(months.slice().reverse()).filter((v, i, a) => v && a.indexOf(v) === i);
+            const au = data.auto || {};
             return '<div class="card" style="margin-top:16px;border-top:3px solid #7c3aed"><div class="section-title">🛠 Admin · add or correct a month</div>'
+                + '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 10px;font-size:12.5px;color:var(--text-secondary)">'
+                + (au.enabled ? '<span>🤖 New months are collected automatically from the 1st (official NSE filings + web search, every 30 min). You only need this form to correct a number.' + (au.last_run ? ' Last check: ' + esc(au.last_run) + '.' : '') + '</span>'
+                    + '<button id="as-now" class="btn" style="padding:6px 12px;font-size:12px">🔎 Look for new numbers now</button>'
+                    : '<span>Automatic collection is off (needs GEMINI_API_KEY on the server).</span>')
+                + '</div>'
                 + '<p style="font-size:12.5px;color:var(--text-secondary);margin:0 0 10px;line-height:1.6">On the 1st, open the filings above (or a trade report), then enter each maker\'s <b>domestic</b> ' + S().what + ' sales and the same month last year. Leave a row blank if it isn\'t out yet. Only admins see this.</p>'
                 + '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">'
                 + '<label style="font-size:13px;color:var(--text-secondary)">Month <select id="as-m" class="rs-pick" style="max-width:none">'
@@ -1936,6 +1942,14 @@ const app = {
         };
 
         const wireAdmin = () => {
+            const nowBtn = document.getElementById('as-now');
+            if (nowBtn) nowBtn.addEventListener('click', async () => {
+                nowBtn.disabled = true; nowBtn.textContent = 'Looking… (about a minute)';
+                try {
+                    await api.collectAutoSales(seg);
+                    setTimeout(async () => { try { data = await api.fetchAutoSales(seg); if (alive()) render(); } catch (e) {} }, 75000);
+                } catch (e) { nowBtn.textContent = e.message || 'Could not start'; }
+            });
             const sel = document.getElementById('as-m'); if (!sel) return;
             const fill = () => {
                 const r = data.raw[sel.value] || { rows: {}, sources: [] };
@@ -1976,41 +1990,34 @@ const app = {
             const el = document.getElementById('as-body'); if (!el || !data) return;
             const M = data.months, C = data.companies;
             if (!M.length) { el.innerHTML = '<div class="card" style="text-align:center;padding:36px;color:var(--text-secondary)">No sales data yet.</div>'; return; }
-            const L = M[M.length - 1], li = M.length - 1;
+            const li = M.length - 1;                                   // newest column (may still be filling in)
+            const ri = (data.ref_index >= 0 ? data.ref_index : li);     // last complete month: tiles + share
+            const L = M[ri], P = M[li].partial ? M[li] : null;
             let h = '';
             // status
             const nr = data.next_release;
-            const E = data.early;
-            if (E && E.rows.length) {
-                const ec = E.rows.filter(r => !r.retail).length;
-                h += '<div class="card" style="border-left:4px solid var(--yellow);background:rgba(217,119,6,0.06);margin-bottom:14px">'
-                   + '<div style="font-size:14px;font-weight:800;color:var(--text-primary);margin-bottom:2px">🆕 ' + esc(E.label) + ' · early numbers</div>'
-                   + '<div style="font-size:12.5px;color:var(--text-secondary);line-height:1.6;margin-bottom:8px">' + ec + ' of ' + E.expected + ' ' + S().makers + ' have reported so far. Makers publish through the day, so the main table moves to ' + esc(E.label) + ' once most of them are in.</div>'
-                   + '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px;min-width:320px"><thead><tr style="text-align:right;color:var(--text-secondary);font-size:11px;text-transform:uppercase">'
-                   + '<th style="padding:6px 8px;text-align:left">' + S().maker + '</th><th style="padding:6px 8px">Units</th><th style="padding:6px 8px">vs last year</th><th style="padding:6px 8px">vs last month</th></tr></thead><tbody>'
-                   + E.rows.map(r => '<tr><td style="padding:6px 8px;border-top:1px solid var(--border-color);font-weight:700;color:var(--text-primary)">' + esc(r.name) + (r.retail ? ' <span style="font-size:11px;font-weight:600;color:#a16207">(VAHAN)</span>' : '') + '</td>'
-                       + '<td style="padding:6px 8px;border-top:1px solid var(--border-color);text-align:right;font-weight:800;font-variant-numeric:tabular-nums">' + n(r.units) + '</td>'
-                       + '<td style="padding:6px 8px;border-top:1px solid var(--border-color);text-align:right">' + pct(r.yoy) + '</td>'
-                       + '<td style="padding:6px 8px;border-top:1px solid var(--border-color);text-align:right">' + pct(r.mom) + '</td></tr>').join('')
-                   + '</tbody></table></div>'
-                   + (E.sources.length ? '<div style="font-size:11.5px;color:var(--text-secondary);margin-top:6px">Sources: ' + E.sources.map(s => '<a href="' + esc(s[1]) + '" target="_blank" rel="noopener" style="color:var(--text-accent);text-decoration:none">' + esc(s[0]) + '</a>').join(', ') + '</div>' : '')
+            if (P) {
+                h += '<div class="card" style="border-left:4px solid var(--yellow);background:rgba(217,119,6,0.06);margin-bottom:14px;font-size:13px;line-height:1.6">'
+                   + '🔄 <b>' + esc(P.label) + ' numbers are coming in: ' + P.reported + ' of ' + P.expected + ' ' + S().makers + ' so far.</b> '
+                   + 'The table fills in by itself as makers publish (checked every 30 minutes). Market share and the tiles below stay on ' + esc(L.label) + ' until everyone is in.'
+                   + (data.auto && data.auto.last_run ? '<div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px">Last checked ' + esc(data.auto.last_run) + '</div>' : '')
                    + '</div>';
             } else if (data.due_now && nr) {
                 h += '<div class="card" style="border-left:4px solid var(--yellow);background:rgba(217,119,6,0.06);margin-bottom:14px;font-size:13px;line-height:1.6">'
                    + '📅 <b>' + esc(nr.label) + ' numbers are due.</b> Makers publish them from the 1st of the month, through the day; the official company filings are listed below as they arrive. The table moves to ' + esc(nr.label) + ' once most numbers are in.</div>';
             }
             // KPI tiles
-            const big = C.filter(c => !c.retail && (c.cells[li].units || 0) >= 20000 && c.cells[li].yoy !== null);
-            const best = big.slice().sort((a, b) => b.cells[li].yoy - a.cells[li].yoy)[0];
-            const worst = big.slice().sort((a, b) => a.cells[li].yoy - b.cells[li].yoy)[0];
+            const big = C.filter(c => !c.retail && (c.cells[ri].units || 0) >= 20000 && c.cells[ri].yoy !== null);
+            const best = big.slice().sort((a, b) => b.cells[ri].yoy - a.cells[ri].yoy)[0];
+            const worst = big.slice().sort((a, b) => a.cells[ri].yoy - b.cells[ri].yoy)[0];
             const leader = C[0];
             const tile = (label, value, sub) => '<div class="card" style="padding:14px 16px;margin:0"><div style="font-size:10.5px;color:var(--text-secondary);text-transform:uppercase;font-weight:700;letter-spacing:.03em">' + label + '</div>'
                 + '<div style="font-size:clamp(17px,4.6vw,21px);font-weight:800;color:var(--text-primary);margin-top:4px;font-variant-numeric:tabular-nums;line-height:1.25">' + value + '</div><div style="font-size:12px;color:var(--text-secondary);margin-top:2px">' + sub + '</div></div>';
             h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:14px">'
                + tile(esc(L.label) + ' · total', lakh(L.total), pct(L.total_yoy) + ' vs last year · ' + pct(L.total_mom) + ' vs last month')
-               + tile('Market leader', esc(leader.name), leader.cells[li].share + '% share · ' + n(leader.cells[li].units) + ' units')
-               + (best ? tile('Fastest growing', esc(best.name), pct(best.cells[li].yoy) + ' vs last year') : '')
-               + (worst && worst.cells[li].yoy < 0 ? tile('Biggest decline', esc(worst.name), pct(worst.cells[li].yoy) + ' vs last year') : '')
+               + tile('Market leader', esc(leader.name), leader.cells[ri].share + '% share · ' + n(leader.cells[ri].units) + ' units')
+               + (best ? tile('Fastest growing', esc(best.name), pct(best.cells[ri].yoy) + ' vs last year') : '')
+               + (worst && worst.cells[ri].yoy < 0 ? tile('Biggest decline', esc(worst.name), pct(worst.cells[ri].yoy) + ' vs last year') : '')
                + '</div>';
             // table
             const th = 'padding:9px 10px;font-size:11px;text-transform:uppercase;color:var(--text-secondary);font-weight:700;white-space:nowrap';
@@ -2018,20 +2025,22 @@ const app = {
             h += '<div class="card" style="padding:0;overflow:hidden"><div style="padding:14px 16px 6px"><div class="section-title" style="margin:0">Sales by ' + S().maker.toLowerCase() + ' <span style="font-size:11px;font-weight:500;color:var(--text-secondary)">· units sold in India · % vs same month last year</span></div></div>'
                + '<div id="as-tbl" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr>'
                + '<th style="' + th + ';text-align:left;position:sticky;left:0;background:var(--bg-card)">' + S().maker + '</th>'
-               + M.map((mo, i) => '<th style="' + th + ';text-align:right' + (i === li ? ';color:var(--text-primary)' : '') + '">' + esc(mo.short) + '</th>').join('')
-               + '<th style="' + th + ';text-align:right">vs ' + esc(M.length > 1 ? M[li - 1].short.split(' ')[0] : 'prev') + '</th><th style="' + th + ';text-align:right">Share</th></tr></thead><tbody>';
+               + M.map((mo, i) => '<th style="' + th + ';text-align:right' + (i === li ? ';color:var(--text-primary)' : '') + '">' + esc(mo.short)
+                    + (mo.partial ? '<div style="font-size:10px;font-weight:700;color:#a16207;text-transform:none;letter-spacing:0">' + mo.reported + ' of ' + mo.expected + ' in</div>' : '') + '</th>').join('')
+               + '<th style="' + th + ';text-align:right">vs ' + esc(M.length > 1 ? M[li - 1].short.split(' ')[0] : 'prev') + '</th><th style="' + th + ';text-align:right">Share' + (P ? ' (' + esc(L.short.split(' ')[0]) + ')' : '') + '</th></tr></thead><tbody>';
             C.forEach(c => {
                 const lc = c.cells[li];
                 h += '<tr><td style="' + td + ';position:sticky;left:0;background:var(--bg-card)"><div style="display:flex;align-items:center;gap:7px"><span style="width:9px;height:9px;border-radius:3px;flex-shrink:0;background:' + c.color + '"></span><b style="color:var(--text-primary)">' + esc(c.name) + '</b></div>'
                    + (c.symbol ? '<div style="font-size:11px;color:var(--text-secondary);margin:2px 0 0 16px">NSE: ' + esc(c.symbol) + app.stockLinks(c.symbol) + '</div>' : '')
                    + (c.retail ? '<div style="font-size:11px;color:#a16207;margin:2px 0 0 16px;font-weight:600">VAHAN registrations · not in total</div>' : '') + '</td>'
-                   + c.cells.map((x, i) => '<td style="' + td + ';text-align:right"><div style="font-weight:' + (i === li ? 800 : 600) + ';color:var(--text-primary)">' + n(x.units) + '</div><div style="font-size:11.5px">' + (x.units ? pct(x.yoy) : '') + '</div></td>').join('')
+                   + c.cells.map((x, i) => '<td style="' + td + ';text-align:right">' + (x.units === null && M[i].partial ? '<span style="font-size:11.5px;color:var(--text-secondary);font-style:italic">awaited</span>' : '<div style="font-weight:' + (i === li ? 800 : 600) + ';color:var(--text-primary)">' + n(x.units) + '</div><div style="font-size:11.5px">' + (x.units ? pct(x.yoy) : '') + '</div>') + '</td>').join('')
                    + '<td style="' + td + ';text-align:right">' + pct(lc.mom) + '</td>'
-                   + '<td style="' + td + ';text-align:right;font-weight:700">' + (lc.share !== null ? lc.share + '%' : '—') + '</td></tr>';
+                   + '<td style="' + td + ';text-align:right;font-weight:700">' + (c.cells[ri].share !== null ? c.cells[ri].share + '%' : '—') + '</td></tr>';
             });
             h += '<tr><td style="' + td + ';border-top:2px solid var(--border-color);position:sticky;left:0;background:var(--bg-card)"><b>Total (' + (seg === 'pv' ? 'carmakers' : 'makers') + ' above)</b></td>'
-               + M.map((mo, i) => '<td style="' + td + ';border-top:2px solid var(--border-color);text-align:right"><div style="font-weight:800">' + n(mo.total) + '</div><div style="font-size:11.5px">' + pct(mo.total_yoy) + '</div></td>').join('')
-               + '<td style="' + td + ';border-top:2px solid var(--border-color);text-align:right">' + pct(L.total_mom) + '</td><td style="' + td + ';border-top:2px solid var(--border-color);text-align:right;font-weight:700">100%</td></tr>';
+               + M.map((mo, i) => '<td style="' + td + ';border-top:2px solid var(--border-color);text-align:right"><div style="font-weight:800">' + n(mo.total) + '</div><div style="font-size:11.5px">' + pct(mo.total_yoy) + '</div>'
+                    + (mo.partial ? '<div style="font-size:10.5px;color:#a16207">so far (' + mo.reported + ' of ' + mo.expected + ')</div>' : '') + '</td>').join('')
+               + '<td style="' + td + ';border-top:2px solid var(--border-color);text-align:right">' + pct(M[li].total_mom) + '</td><td style="' + td + ';border-top:2px solid var(--border-color);text-align:right;font-weight:700">100%</td></tr>';
             const ind = M.filter(mo => mo.industry);
             if (ind.length) h += '<tr><td style="' + td + ';position:sticky;left:0;background:var(--bg-card);color:var(--text-secondary)">Whole industry</td>'
                + M.map(mo => '<td style="' + td + ';text-align:right;color:var(--text-secondary)">' + (mo.industry ? (mo.industry_approx ? '≈' : '') + n(mo.industry) + (mo.industry_yoy !== null ? '<div style="font-size:11.5px">' + pct(mo.industry_yoy) + '</div>' : '') : '—') + '</td>').join('')
@@ -2096,6 +2105,14 @@ const app = {
             catch (e) { if (my !== reqId) return; const el2 = document.getElementById('as-body'); if (el2) el2.innerHTML = '<div class="card" style="text-align:center;padding:36px;color:var(--red)">Could not load sales: ' + esc(e.message) + '</div>'; }
         };
         load();
+        // While a month is coming in, pick up new numbers by itself (every 5 minutes, tab visible,
+        // not while an admin is typing in the form).
+        const refreshT = setInterval(async () => {
+            if (!alive()) { clearInterval(refreshT); return; }
+            if (document.hidden || !data || !(data.partial || data.due_now)) return;
+            const ae = document.activeElement; if (ae && ae.closest && ae.closest('#as-body') && /INPUT|SELECT|TEXTAREA/.test(ae.tagName)) return;
+            try { const d = await api.fetchAutoSales(seg); if (alive() && d.segment === seg) { data = d; render(); } } catch (e) {}
+        }, 300000);
     },
 
     renderResults(container) {

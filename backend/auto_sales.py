@@ -152,8 +152,6 @@ def segment_key(seg):
     return (seg or "pv").lower() if (seg or "pv").lower() in SEGMENTS else "pv"
 
 
-EARLY_SHARE = 0.6          # a month joins the main table once 60% of last month's makers have reported
-
 MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
@@ -198,40 +196,35 @@ def month_label(m, short=False):
     return dt.date(int(m[:4]), int(m[5:]), 1).strftime("%b %Y" if short else "%B %Y")
 
 
+def _release_day(m):
+    """1st of the month after m — the day m's numbers come out."""
+    y, mo = int(m[:4]), int(m[5:])
+    return dt.date(y + (mo == 12), mo % 12 + 1, 1)
+
+
 def build_view(today=None, store=None, filings=None, seg="pv"):
     seg = segment_key(seg)
     today = today or dt.date.today()
     months = all_months(store, seg)
     retail = _seg(seg).get("retail") or set()
-    names = {k: n for k, n, _, _ in _seg(seg)["companies"]}
 
-    def reported(m):
+    def reported(m, with_retail=False):
         return sum(1 for k, r in ((months.get(m) or {}).get("rows") or {}).items()
-                   if k not in retail and r and r.get("units"))
+                   if (with_retail or k not in retail) and r and r.get("units"))
 
-    # A month whose numbers are still coming in (on the 1st makers report through the day)
-    # is shown as "early numbers" until most makers are in, so the table and totals don't
-    # compare a half-filled month with full ones.
+    def complete(m):
+        """All makers that reported the month before are in — or a week has passed
+        (stragglers that never report shouldn't hold the month back forever)."""
+        return reported(m) >= reported(_prev_month(m)) or today >= _release_day(m) + dt.timedelta(days=7)
+
+    # On the 1st makers report through the day. The newest month goes into the table at
+    # once with what's in so far ("partial"); KPI tiles and market share stay on the
+    # last complete month until everyone has reported.
     order = sorted(m for m, v in months.items() if not v.get("prev_only"))
-    early = None
-    if len(order) > 1:
-        last, before = order[-1], order[-2]
-        expected = reported(before)
-        if reported(last) < max(3, round(expected * EARLY_SHARE)):
-            erows = []
-            for k, r in (months[last].get("rows") or {}).items():
-                if not (r and r.get("units")):
-                    continue
-                pr = ((months.get(_prev_month(last)) or {}).get("rows") or {}).get(k) or {}
-                erows.append({"key": k, "name": names.get(k, k), "units": r["units"], "ly": r.get("ly"),
-                              "yoy": _pct(r["units"], r.get("ly")), "mom": _pct(r["units"], pr.get("units")),
-                              "retail": k in retail})
-            erows.sort(key=lambda x: (x["retail"], -x["units"]))
-            early = {"month": last, "label": month_label(last), "rows": erows,
-                     "reported": reported(last), "expected": expected,
-                     "sources": months[last].get("sources") or [], "updated_at": months[last].get("updated_at")}
-            order = order[:-1]
-    shown = order[-SHOW_MONTHS:]
+    partial = order[-1] if order and len(order) > 1 and not complete(order[-1]) else None
+    full = [m for m in order if m != partial][-SHOW_MONTHS:]
+    shown = full + ([partial] if partial else [])
+
     cols = []
     for m in shown:
         v = months[m]
@@ -244,14 +237,17 @@ def build_view(today=None, store=None, filings=None, seg="pv"):
                   if rows[k] and rows[k].get("units") and (prows.get(k) or {}).get("units")]
         cols.append({
             "month": m, "label": month_label(m), "short": month_label(m, True),
+            "partial": m == partial, "reported": reported(m), "expected": reported(_prev_month(m)),
             "total": tot,
             "total_yoy": _pct(sum(a for a, _ in like), sum(b for _, b in like)) if like else None,
             "total_mom": _pct(sum(a for a, _ in like_m), sum(b for _, b in like_m)) if like_m else None,
             "industry": v.get("industry"), "industry_ly": v.get("industry_ly"),
             "industry_approx": bool(v.get("industry_approx")),
             "industry_yoy": _pct(v.get("industry"), v.get("industry_ly")),
-            "sources": v.get("sources") or [], "note": v.get("note"), "updated_by": v.get("updated_by"), "updated_at": v.get("updated_at"),
+            "sources": v.get("sources") or [], "note": v.get("note"), "updated_by": v.get("updated_by"),
+            "updated_at": v.get("auto_updated_at") or v.get("updated_at"),
         })
+    ref_index = len(full) - 1                       # last complete month: KPIs + share
     companies = []
     for key, name, sym, color in _seg(seg)["companies"]:
         cells = []
@@ -261,33 +257,39 @@ def build_view(today=None, store=None, filings=None, seg="pv"):
             pr = (((months.get(_prev_month(m)) or {}).get("rows") or {}).get(key)) or {}
             u = r.get("units")
             cells.append({"units": u, "ly": r.get("ly"), "yoy": _pct(u, r.get("ly")),
-                          "mom": _pct(u, pr.get("units")),
-                          "share": round(u / c["total"] * 100, 1) if u and c["total"] and key not in retail else None})
+                          "mom": _pct(u, pr.get("units")), "src": r.get("src"),
+                          "share": round(u / c["total"] * 100, 1)
+                          if u and c["total"] and key not in retail and not c["partial"] else None})
         if any(x["units"] for x in cells):
             companies.append({"key": key, "name": name, "symbol": sym, "color": color, "cells": cells,
                               "retail": key in retail})
-    latest = cols[-1]["month"] if cols else None
-    companies.sort(key=lambda co: (co["retail"], -(co["cells"][-1]["units"] or 0)))   # registrations-only rows last
+    rk = max(ref_index, 0)
+    companies.sort(key=lambda co: (co["retail"], -(co["cells"][rk]["units"] or 0)))   # registrations-only rows last
 
-    # next release = 1st of the month after the latest month's following month
-    # (October's numbers come out on 1 November, so after October we wait for 1 December)
+    # next release = the month after the last complete one (after October we wait for 1 December)
+    latest = full[-1] if full else None
     nxt, due_now = None, False
     if latest:
-        y, mo = int(latest[:4]), int(latest[5:])
-        rel = dt.date(y + (mo + 1 > 12), (mo % 12) + 1, 1)                 # latest month's own release day
-        nm = dt.date(rel.year + (rel.month == 12), rel.month % 12 + 1, 1)   # the next one
-        missing = dt.date(rel.year, rel.month, 1).strftime("%Y-%m")           # the month due on `nm`
-        nxt = {"date": nm.isoformat(), "month": missing, "label": month_label(missing)}
-        due_now = today >= nm
+        nm_month = dt.date(int(latest[:4]) + (latest[5:] == "12"), int(latest[5:]) % 12 + 1, 1).strftime("%Y-%m")
+        nd = _release_day(nm_month)
+        nxt = {"date": nd.isoformat(), "month": nm_month, "label": month_label(nm_month)}
+        due_now = today >= nd
+    st = (store if store is not None else _load(seg)) or {}
     return {
         "segment": seg,
-        "months": cols, "companies": companies, "latest": latest,
-        "next_release": nxt, "due_now": due_now, "early": early,
+        "months": cols, "companies": companies, "latest": latest, "ref_index": ref_index,
+        "partial": partial, "next_release": nxt, "due_now": due_now,
+        "auto": {"last_run": (st.get("auto") or {}).get("last_run"), "enabled": auto_enabled()},
         "filings": filings if filings is not None else latest_filings(seg=seg),
         "company_list": [{"key": k, "name": n, "symbol": s, "retail": k in retail} for k, n, s, _ in _seg(seg)["companies"]],
         "raw": {m: {"rows": v.get("rows") or {}, "industry": v.get("industry"), "industry_ly": v.get("industry_ly"),
                     "sources": v.get("sources") or []} for m, v in months.items()},
     }
+
+
+def auto_enabled():
+    import os
+    return bool(os.environ.get("GEMINI_API_KEY", "").strip())
 
 
 def latest_filings(limit=12, seg="pv"):
@@ -352,3 +354,43 @@ def delete_month(month, user=None, seg="pv"):
     store.setdefault("months", {})
     store["months"][month] = {"deleted": True, "updated_by": user}
     _save(store, seg)
+
+
+def merge_auto(month, rows, sources=None, seg="pv", run_info=None):
+    """Add automatically collected figures to a month. Only fills makers that have no
+    number yet — anything already there (typed by an admin, or collected earlier) stays.
+    rows = {key: {'units': int, 'ly': int|None, 'src': 'nse-pdf'|'web'}}. Returns the keys added."""
+    seg = segment_key(seg)
+    names = {c[0] for c in _seg(seg)["companies"]}
+    store = _load(seg)
+    store.setdefault("months", {})
+    now = dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)
+    added = []
+    if month and rows:
+        cur = all_months(store, seg).get(month) or {}
+        rec = {k: v for k, v in cur.items()}
+        rec.pop("prev_only", None)
+        have = dict(rec.get("rows") or {})
+        for k, r in rows.items():
+            if k in names and r and r.get("units") and not (have.get(k) or {}).get("units"):
+                have[k] = {"units": int(r["units"]), "ly": int(r["ly"]) if r.get("ly") else None,
+                           "src": r.get("src") or "auto"}
+                added.append(k)
+        if added:
+            rec["rows"] = have
+            src = [list(x) for x in (rec.get("sources") or [])]
+            seen = {x[1] for x in src if len(x) == 2}
+            for nm, url in (sources or []):
+                if url and url not in seen and len(src) < 10:
+                    src.append([str(nm)[:60], str(url)[:400]])
+                    seen.add(url)
+            rec["sources"] = src
+            rec["auto_updated_at"] = now.strftime("%d %b %Y %H:%M IST")
+            store["months"][month] = rec
+    auto = store.setdefault("auto", {})
+    auto["last_run"] = now.strftime("%d %b %Y %H:%M IST")
+    auto["last_run_ts"] = __import__("time").time()
+    if run_info is not None:
+        auto["last_result"] = run_info
+    _save(store, seg)
+    return added

@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v76"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v77"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -295,6 +295,11 @@ def _start_background_readers():
         nse_feeds.ensure_poller()
     except Exception as e:
         print(f"[NSE] poller start failed: {e}")
+    try:
+        import auto_sales_collect
+        auto_sales_collect.ensure_started()       # monthly car / two-wheeler numbers, collected automatically
+    except Exception as e:
+        print(f"[AutoSales] collector start failed: {e}")
 
 
 @app.route("/api/version")
@@ -3593,6 +3598,20 @@ def api_auto_sales_save():
     except Exception as e:
         return jsonify({"error": "Could not save: " + str(e)[:120]}), 500
     return jsonify(auto_sales.build_view(seg=seg))
+
+
+@app.route("/api/auto-sales/collect", methods=["POST"])
+def api_auto_sales_collect():
+    """Admin: look for the newest month's numbers now (runs in the background, ~1 min)."""
+    u, err = _require_admin()
+    if err:
+        return err
+    import auto_sales, auto_sales_collect
+    if not auto_sales.auto_enabled():
+        return jsonify({"error": "Automatic collection needs GEMINI_API_KEY on the server."}), 400
+    seg = auto_sales.segment_key((request.get_json(silent=True) or {}).get("seg") or request.args.get("seg"))
+    threading.Thread(target=auto_sales_collect.collect, args=(seg,), daemon=True, name="auto-sales-now").start()
+    return jsonify({"ok": True, "started": True})
 
 
 @app.route("/api/results/nifty50")

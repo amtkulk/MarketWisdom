@@ -315,6 +315,16 @@ const api = {
         return data;
     },
 
+    async collectAutoSales(seg) {
+        const res = await fetch(`${API_BASE_URL}/auto-sales/collect?seg=${encodeURIComponent(seg || 'pv')}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', ...this._authH() }, body: JSON.stringify({ seg })
+        });
+        let data;
+        try { data = await res.json(); } catch(e) { throw new Error(`Server error (Status: ${res.status}).`); }
+        if (!res.ok) throw new Error(data.error || 'Could not start');
+        return data;
+    },
+
     async saveAutoSales(payload) {
         const res = await fetch(`${API_BASE_URL}/auto-sales?seg=${encodeURIComponent(payload.seg || 'pv')}`, {
             method: 'POST',
