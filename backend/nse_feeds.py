@@ -33,7 +33,8 @@ FEED_RULES = {
 }
 _SKIP_MEETS = re.compile(r"audio|video|recording|transcript", re.I)      # BSE lists these elsewhere
 # Monthly sales updates from the listed carmakers (for the Car Sales page)
-AUTO_SALES_SYMBOLS = {"MARUTI", "TMPV", "TATAMOTORS", "M&M", "HYUNDAI"}
+AUTO_SALES_SYMBOLS = {"MARUTI", "TMPV", "TATAMOTORS", "M&M", "HYUNDAI",
+                      "HEROMOTOCO", "TVSMOTOR", "BAJAJ-AUTO", "EICHERMOT", "ATHERENERG"}
 _AUTO_SALES = re.compile(r"\bsales\b|business update|despatch|dispatch", re.I)
 
 _lock = threading.RLock()

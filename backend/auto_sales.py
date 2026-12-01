@@ -1,6 +1,7 @@
-"""Monthly car (passenger-vehicle) sales tracker.
+"""Monthly auto sales tracker: cars (passenger vehicles, segment "pv") and
+two-wheelers (segment "2w").
 
-Carmakers publish last month's domestic dispatches (factory → dealer, "wholesales")
+Carmakers and two-wheeler makers publish last month's domestic dispatches (factory → dealer, "wholesales")
 on the 1st of every month. There is no free official API with the numbers, so:
 
   * the page ships with verified figures (SEED below, cross-checked between
@@ -70,13 +71,73 @@ SEED = {
                             ["Business Today", "https://www.businesstoday.in/auto/story/festive-boom-maruti-mahindra-tata-motors-hyundai-post-record-domestic-sales-in-october-565002-2026-11-01"]]},
 }
 
+# ── two-wheelers ──────────────────────────────────────────────────────────
+COMPANIES_2W = [
+    ("hero",   "Hero MotoCorp",            "HEROMOTOCO", "#dc2626"),
+    ("honda",  "Honda (HMSI)",             None,         "#64748b"),
+    ("tvs",    "TVS Motor",                "TVSMOTOR",   "#2563eb"),
+    ("bajaj",  "Bajaj Auto",               "BAJAJ-AUTO", "#0891b2"),
+    ("re",     "Royal Enfield (Eicher)",   "EICHERMOT",  "#a16207"),
+    ("suzuki", "Suzuki Motorcycle",        None,         "#7c3aed"),
+    ("yamaha", "Yamaha",                   None,         "#db2777"),
+    ("ather",  "Ather Energy",             "ATHERENERG", "#16a34a"),
+]
+
+# Domestic two-wheeler dispatches (motorcycles + scooters + mopeds, incl. electric).
+SEED_2W = {
+    "2026-06": {"prev_only": True, "rows": {"hero": _S(502890), "honda": _S(468956), "tvs": _S(411014), "bajaj": _S(166956),
+                                            "suzuki": _S(91264), "re": _S(102930), "yamaha": _S(66573), "ather": _S(31063)},
+                "sources": [["Autocar India", "https://www.autocarindia.com/industry/bike-and-scooter-sales-report-uptick-in-july-2026-440378"]]},
+    "2026-07": {"rows": {"hero": _S(501403, 412397), "honda": _S(476436, 466331), "tvs": _S(437394, 308720),
+                         "bajaj": _S(165747, 139279), "suzuki": _S(123216, 96029), "re": _S(105317, 76254),
+                         "yamaha": _S(72579, 50365), "ather": _S(31044, 15096)},
+                "industry": 1923483, "industry_ly": 1569120,
+                "sources": [["Autocar India", "https://www.autocarindia.com/industry/bike-and-scooter-sales-report-uptick-in-july-2026-440378"],
+                            ["Autopunditz", "https://www.autopunditz.com/post/two-wheeler-sales-july-2026-hero-honda-tvs-bajaj-suzuki"]]},
+    "2026-08": {"rows": {"hero": _S(542305, 519139), "honda": _S(517329, 481021), "tvs": _S(433796, 368862),
+                         "bajaj": _S(201898, 184109), "suzuki": _S(103118, 91629), "re": _S(114204, 102876),
+                         "yamaha": _S(68796, 60413), "ather": _S(29694, 22757)},
+                "industry": 2034698, "industry_ly": 1841914,
+                "sources": [["Autopunditz", "https://www.autopunditz.com/post/two-wheeler-sales-august-2026"],
+                            ["Rushlane", "https://www.rushlane.com/two-wheeler-sales-aug-2026-hero-honda-tvs-bajaj-suzuki-royal-enfield-12555175.html"]]},
+    "2026-09": {"rows": {"hero": _S(739432, 647591), "honda": _S(636768, 505693), "tvs": _S(482073, 413279),
+                         "bajaj": _S(239771, 273188), "suzuki": _S(108806, 105886), "re": _S(121326, 113573),
+                         "yamaha": _S(80782, 73307), "ather": _S(30121, 25137)},
+                "industry": 2463103, "industry_ly": 2170100,
+                "sources": [["Autopunditz", "https://www.autopunditz.com/post/two-wheeler-sales-september-2026-1"],
+                            ["Autocar India", "https://www.autocarindia.com/industry/september-2026-two-wheeler-sales-hero-reclaims-top-spot-440944"]]},
+    # Oct 2025 per maker (except Hero) worked back from each maker's reported growth %.
+    "2026-10": {"rows": {"hero": _S(705084, 604829), "honda": _S(664831, 598947), "tvs": _S(514764, 421627),
+                         "bajaj": _S(292885, 266477), "suzuki": _S(124599, 103488), "re": _S(121527, 116842),
+                         "yamaha": _S(91151, 68380), "ather": _S(33786, 25830)},
+                "industry": 2577810, "industry_ly": 2220345,
+                "note": "October 2025 figures (except Hero) are worked back from each maker's reported growth.",
+                "sources": [["Autopunditz", "https://www.autopunditz.com/post/two-wheeler-sales-october-2026-dispatches-market-share"],
+                            ["Rushlane", "https://www.rushlane.com/two-wheeler-sales-oct-2026-hero-honda-tvs-bajaj-suzuki-royal-enfield-12560495.html"]]},
+}
+
+SEGMENTS = {
+    "pv": {"store_key": STORE_KEY, "companies": COMPANIES, "seed": SEED, "noun": "carmakers"},
+    "2w": {"store_key": "auto_sales_2w", "companies": COMPANIES_2W, "seed": SEED_2W, "noun": "two-wheeler makers"},
+}
+LISTED_SYMBOLS_2W = {c[2] for c in COMPANIES_2W if c[2]}
+
+
+def _seg(seg):
+    return SEGMENTS.get((seg or "pv").lower(), SEGMENTS["pv"])
+
+
+def segment_key(seg):
+    return (seg or "pv").lower() if (seg or "pv").lower() in SEGMENTS else "pv"
+
+
 MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
-def _load():
+def _load(seg="pv"):
     try:
         from database import get_screener_results
-        data, _ = get_screener_results(STORE_KEY)
+        data, _ = get_screener_results(_seg(seg)["store_key"])
         if isinstance(data, dict):
             return data
     except Exception as e:
@@ -84,15 +145,15 @@ def _load():
     return {}
 
 
-def _save(store):
+def _save(store, seg="pv"):
     from database import save_screener_results
-    save_screener_results(STORE_KEY, store)
+    save_screener_results(_seg(seg)["store_key"], store)
 
 
-def all_months(store=None):
+def all_months(store=None, seg="pv"):
     """Seed + saved months (saved wins; a saved {'deleted': True} hides a month)."""
-    store = store if store is not None else _load()
-    months = {k: v for k, v in SEED.items()}
+    store = store if store is not None else _load(seg)
+    months = {k: v for k, v in _seg(seg)["seed"].items()}
     for k, v in (store.get("months") or {}).items():
         if v.get("deleted"):
             months.pop(k, None)
@@ -114,9 +175,10 @@ def month_label(m, short=False):
     return dt.date(int(m[:4]), int(m[5:]), 1).strftime("%b %Y" if short else "%B %Y")
 
 
-def build_view(today=None, store=None, filings=None):
+def build_view(today=None, store=None, filings=None, seg="pv"):
+    seg = segment_key(seg)
     today = today or dt.date.today()
-    months = all_months(store)
+    months = all_months(store, seg)
     shown = sorted(m for m, v in months.items() if not v.get("prev_only"))[-SHOW_MONTHS:]
     cols = []
     for m in shown:
@@ -136,10 +198,10 @@ def build_view(today=None, store=None, filings=None):
             "industry": v.get("industry"), "industry_ly": v.get("industry_ly"),
             "industry_approx": bool(v.get("industry_approx")),
             "industry_yoy": _pct(v.get("industry"), v.get("industry_ly")),
-            "sources": v.get("sources") or [], "updated_by": v.get("updated_by"), "updated_at": v.get("updated_at"),
+            "sources": v.get("sources") or [], "note": v.get("note"), "updated_by": v.get("updated_by"), "updated_at": v.get("updated_at"),
         })
     companies = []
-    for key, name, sym, color in COMPANIES:
+    for key, name, sym, color in _seg(seg)["companies"]:
         cells = []
         for c in cols:
             m = c["month"]
@@ -165,20 +227,22 @@ def build_view(today=None, store=None, filings=None):
         nxt = {"date": nm.isoformat(), "month": missing, "label": month_label(missing)}
         due_now = today >= nm
     return {
+        "segment": seg,
         "months": cols, "companies": companies, "latest": latest,
         "next_release": nxt, "due_now": due_now,
-        "filings": filings if filings is not None else latest_filings(),
-        "company_list": [{"key": k, "name": n, "symbol": s} for k, n, s, _ in COMPANIES],
+        "filings": filings if filings is not None else latest_filings(seg=seg),
+        "company_list": [{"key": k, "name": n, "symbol": s} for k, n, s, _ in _seg(seg)["companies"]],
         "raw": {m: {"rows": v.get("rows") or {}, "industry": v.get("industry"), "industry_ly": v.get("industry_ly"),
                     "sources": v.get("sources") or []} for m, v in months.items()},
     }
 
 
-def latest_filings(limit=12):
-    """Sales-figure announcements from the listed carmakers, newest first (NSE feed)."""
+def latest_filings(limit=12, seg="pv"):
+    """Sales-figure announcements from the listed makers of one segment, newest first (NSE feed)."""
+    two = segment_key(seg) == "2w"
     try:
         import nse_feeds
-        items = [x for x in nse_feeds.display_items("autosales")]
+        items = [x for x in nse_feeds.display_items("autosales") if (x.get("code") in LISTED_SYMBOLS_2W) == two]
     except Exception as e:
         print(f"[AutoSales] filings: {e}")
         return []
@@ -187,11 +251,12 @@ def latest_filings(limit=12):
              "headline": x.get("headline") or x.get("category"), "pdf_url": x.get("pdf_url")} for x in items[:limit]]
 
 
-def save_month(month, rows, sources=None, industry=None, industry_ly=None, user=None):
+def save_month(month, rows, sources=None, industry=None, industry_ly=None, user=None, seg="pv"):
     """Admin entry. rows = {key: {'units': int, 'ly': int|None}}. Returns the saved month."""
     if not MONTH_RE.match(month or ""):
         raise ValueError("Month must look like 2026-11.")
-    names = {c[0]: c[1] for c in COMPANIES}
+    cfg = _seg(seg)
+    names = {c[0]: c[1] for c in cfg["companies"]}
 
     def num(v, label):
         if v in (None, ""):
@@ -200,37 +265,37 @@ def save_month(month, rows, sources=None, industry=None, industry_ly=None, user=
             n = int(float(str(v).replace(",", "").strip()))
         except ValueError:
             raise ValueError(f"{label}: '{v}' is not a number.")
-        if n < 0 or n > 2_000_000:
+        if n < 0 or n > 6_000_000:
             raise ValueError(f"{label}: {n} doesn't look like a monthly sales number.")
         return n
 
     clean = {}
     for k, r in (rows or {}).items():
-        if k not in KEYS or not isinstance(r, dict):
+        if k not in names or not isinstance(r, dict):
             continue
         u, ly = num(r.get("units"), names[k]), num(r.get("ly"), names[k])
         if u is not None:
             clean[k] = {"units": u, "ly": ly}
     if len(clean) < 3:
-        raise ValueError("Enter at least 3 carmakers' sales for the month.")
+        raise ValueError("Enter at least 3 %s' sales for the month." % cfg["noun"])
     src = []
     for s in (sources or [])[:5]:
         if isinstance(s, (list, tuple)) and len(s) == 2 and str(s[1]).startswith("http"):
             src.append([str(s[0])[:60], str(s[1])[:400]])
-    store = _load()
+    store = _load(seg)
     store.setdefault("months", {})
     rec = {"rows": clean, "sources": src,
            "industry": num(industry, "Industry total"), "industry_ly": num(industry_ly, "Industry total last year"),
            "updated_by": user, "updated_at": dt.datetime.now().strftime("%d %b %Y %H:%M")}
     store["months"][month] = rec
-    _save(store)
+    _save(store, seg)
     return rec
 
 
-def delete_month(month, user=None):
+def delete_month(month, user=None, seg="pv"):
     if not MONTH_RE.match(month or ""):
         raise ValueError("Month must look like 2026-11.")
-    store = _load()
+    store = _load(seg)
     store.setdefault("months", {})
     store["months"][month] = {"deleted": True, "updated_by": user}
-    _save(store)
+    _save(store, seg)

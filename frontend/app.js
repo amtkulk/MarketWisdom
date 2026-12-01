@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v71',
+    VERSION: 'v72',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -257,7 +257,7 @@ const app = {
         }
         const label = ({
             global: 'Global Market', 'war-news': 'War News', telegram: 'Telegram Feed',
-            screener: 'Stock Screener', master: 'Master Screener', smallmid: 'Small/Mid Master', microcap: 'Micro Cap Scanner', gems: 'Hidden Gems', wyckoff: 'Wyckoff Momentum', multibagger: 'Multibagger Early Signal', orders: 'Corporate Actions', corp: 'Corporate Actions', 'admin-users': 'User Consents', 'admin-usage': 'Site Usage', results: 'Nifty50 Result Analyzer', autosales: 'Car Sales Tracker', stock: 'Stock Research',
+            screener: 'Stock Screener', master: 'Master Screener', smallmid: 'Small/Mid Master', microcap: 'Micro Cap Scanner', gems: 'Hidden Gems', wyckoff: 'Wyckoff Momentum', multibagger: 'Multibagger Early Signal', orders: 'Corporate Actions', corp: 'Corporate Actions', 'admin-users': 'User Consents', 'admin-usage': 'Site Usage', results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales Tracker', stock: 'Stock Research',
             overview: 'Stock Overview', reits: 'REITs & InvITs', action: 'Stock Action', heatmap: 'Indices Heatmap', chartink: 'Chartink Comparator', paper: 'Paper Trading', 'paper-admin': 'Paper Trading Requests',
             nifty: 'Nifty Analysis', watchlist: 'Watchlist',
         })[attemptedRoute] || 'this page';
@@ -1629,7 +1629,7 @@ const app = {
         const PAGE_NAMES = { home: 'Home', global: 'Global Market', nifty: 'Nifty Analysis', heatmap: 'Heatmap', reits: 'REITs/InvITs',
             'war-news': 'War News', telegram: 'Telegram Feed', screener: 'Stock Screener', master: 'Master Screener', smallmid: 'Small/Mid Master',
             microcap: 'Micro Cap', gems: 'Hidden Gems', multibagger: 'Multibagger Signal', corp: 'Corporate Actions', orders: 'Corporate Actions',
-            results: 'Nifty50 Result Analyzer', autosales: 'Car Sales', paper: 'Paper Trading', 'paper-admin': 'Paper Requests', daytrader: 'Day Trader Scanner', wyckoff: 'Wyckoff', overview: 'Stock Overview', chartink: 'Chartink Comparator', watchlist: 'Watchlist',
+            results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales', paper: 'Paper Trading', 'paper-admin': 'Paper Requests', daytrader: 'Day Trader Scanner', wyckoff: 'Wyckoff', overview: 'Stock Overview', chartink: 'Chartink Comparator', watchlist: 'Watchlist',
             'admin-users': 'User Consents', 'admin-usage': 'Site Usage', about: 'About', contact: 'Contact', disclaimer: 'Disclaimer' };
         const pageName = (p) => PAGE_NAMES[p] || (p.startsWith('gate-') ? 'Sign-in prompt · ' + (PAGE_NAMES[p.slice(5)] || p.slice(5)) : p);
 
@@ -1805,7 +1805,7 @@ const app = {
         return this.renderCorp(container, 'orders');
     },
 
-    // ── Car Sales Tracker: monthly domestic PV dispatches by carmaker (last 4 months) ──
+    // ── Auto Sales Tracker: monthly domestic dispatches by maker (last 4 months) · cars and two-wheelers ──
     renderAutoSales(container) {
         const esc = (t) => String(t === null || t === undefined ? '' : t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
         const n = (v) => (v === null || v === undefined) ? '—' : Number(v).toLocaleString('en-IN');
@@ -1818,12 +1818,26 @@ const app = {
         const dLong = (iso) => { try { return new Date(iso + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }); } catch (e) { return iso; } };
         const u = (typeof Auth !== 'undefined' && Auth.user) ? Auth.user() : null;
         const isAdmin = !!(u && u.is_admin);
-        let data = null, mode = 'units', resizeT = null;
+        let data = null, mode = 'units', resizeT = null, reqId = 0;
+        const SEGS = {
+            pv: { tab: '🚗 Cars', title: '🚗 Car Sales Tracker', maker: 'Carmaker', makers: 'carmakers', what: 'passenger-vehicle',
+                  intro: 'Domestic passenger-vehicle sales by carmaker for the last 4 months. Carmakers publish the previous month\'s numbers on the <b>1st of every month</b>.',
+                  noFilings: 'Maruti Suzuki, Tata Motors PV, Mahindra and Hyundai file their monthly numbers on the 1st.',
+                  scope: 'Domestic passenger vehicles only (cars, SUVs, MPVs). Exports and supplies to other carmakers are excluded. Skoda and Volkswagen are combined.' },
+            '2w': { tab: '🏍️ Two-wheelers', title: '🏍️ Two-Wheeler Sales Tracker', maker: 'Maker', makers: 'two-wheeler makers', what: 'two-wheeler',
+                  intro: 'Domestic two-wheeler sales (motorcycles, scooters and mopeds, petrol and electric) by maker for the last 4 months. Makers publish the previous month\'s numbers on the <b>1st of every month</b>.',
+                  noFilings: 'Hero MotoCorp, TVS Motor, Bajaj Auto, Eicher (Royal Enfield) and Ather file their monthly numbers on the 1st.',
+                  scope: 'Domestic two-wheelers only: motorcycles, scooters and mopeds, including electric ones. Exports are excluded. Royal Enfield is part of Eicher Motors. Honda, Suzuki and Yamaha are not listed in India.' },
+        };
+        let seg = 'pv';
+        try { const sv = localStorage.getItem('mw_autosales_seg'); if (SEGS[sv]) seg = sv; } catch (e) {}
+        const S = () => SEGS[seg];
 
         container.innerHTML = `
             <div style="margin-bottom:14px">
-                <h2 style="font-size:22px;font-weight:800;color:var(--text-primary);margin-bottom:4px">🚗 Car Sales Tracker</h2>
-                <p style="font-size:13px;color:var(--text-secondary);line-height:1.6">Domestic passenger-vehicle sales by carmaker for the last 4 months. Carmakers publish the previous month's numbers on the <b>1st of every month</b>.</p>
+                <div id="as-tabs" role="tablist" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px"></div>
+                <h2 id="as-title" style="font-size:22px;font-weight:800;color:var(--text-primary);margin-bottom:4px"></h2>
+                <p id="as-intro" style="font-size:13px;color:var(--text-secondary);line-height:1.6"></p>
             </div>
             <div id="as-body"><div class="card" style="text-align:center;padding:36px"><span class="spinner"></span></div></div>
             <div style="font-size:11.5px;color:var(--text-secondary);text-align:center;margin-top:14px;line-height:1.6">Figures are company-reported dispatches compiled from company releases and trade publications. They can be revised later. Not investment advice.</div>
@@ -1846,7 +1860,7 @@ const app = {
             const x = (i) => m.l + (months.length === 1 ? iw / 2 : i * iw / (months.length - 1));
             const y = (v) => m.t + ih - (v / top) * ih;
             const yl = (v) => mode === 'share' ? v + '%' : (v >= 100000 ? (v / 100000).toFixed(v % 100000 ? 1 : 0) + 'L' : v >= 1000 ? Math.round(v / 1000) + 'k' : v);
-            let svg = '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Car sales by carmaker" style="display:block;max-width:100%">';
+            let svg = '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Sales by maker" style="display:block;max-width:100%">';
             for (let v = 0; v <= top + 1e-9; v += step)
                 svg += '<line x1="' + m.l + '" x2="' + (W - m.r) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="rgba(100,116,139,' + (v === 0 ? '0.45' : '0.15') + ')"/>'
                      + '<text x="' + (m.l - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end" font-size="10.5" fill="#64748b">' + yl(+v.toFixed(4)) + '</text>';
@@ -1894,13 +1908,13 @@ const app = {
             const next = data.next_release ? data.next_release.month : '';
             const opts = [next].concat(months.slice().reverse()).filter((v, i, a) => v && a.indexOf(v) === i);
             return '<div class="card" style="margin-top:16px;border-top:3px solid #7c3aed"><div class="section-title">🛠 Admin · add or correct a month</div>'
-                + '<p style="font-size:12.5px;color:var(--text-secondary);margin:0 0 10px;line-height:1.6">On the 1st, open the filings above (or a trade report), then enter each carmaker\'s <b>domestic</b> passenger-vehicle sales and the same month last year. Leave a row blank if it isn\'t out yet. Only admins see this.</p>'
+                + '<p style="font-size:12.5px;color:var(--text-secondary);margin:0 0 10px;line-height:1.6">On the 1st, open the filings above (or a trade report), then enter each maker\'s <b>domestic</b> ' + S().what + ' sales and the same month last year. Leave a row blank if it isn\'t out yet. Only admins see this.</p>'
                 + '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">'
                 + '<label style="font-size:13px;color:var(--text-secondary)">Month <select id="as-m" class="rs-pick" style="max-width:none">'
                 + opts.map(mo => '<option value="' + mo + '">' + esc(new Date(mo + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })) + (data.raw[mo] ? ' (saved)' : ' (new)') + '</option>').join('')
                 + '</select></label></div>'
                 + '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px;min-width:380px"><thead><tr style="text-align:left;color:var(--text-secondary);font-size:11.5px;text-transform:uppercase">'
-                + '<th style="padding:6px">Carmaker</th><th style="padding:6px">This month</th><th style="padding:6px">Same month last year</th></tr></thead><tbody>'
+                + '<th style="padding:6px">' + S().maker + '</th><th style="padding:6px">This month</th><th style="padding:6px">Same month last year</th></tr></thead><tbody>'
                 + data.company_list.map(c => '<tr><td style="padding:4px 6px;font-weight:600">' + esc(c.name) + '</td>'
                     + '<td style="padding:4px 6px"><input class="as-in" data-k="' + c.key + '" data-f="units" inputmode="numeric" placeholder="e.g. 1,80,000" style="width:100%;max-width:150px;padding:6px 8px;border:1px solid var(--border-color);border-radius:8px;font:inherit"></td>'
                     + '<td style="padding:4px 6px"><input class="as-in" data-k="' + c.key + '" data-f="ly" inputmode="numeric" style="width:100%;max-width:150px;padding:6px 8px;border:1px solid var(--border-color);border-radius:8px;font:inherit"></td></tr>').join('')
@@ -1943,19 +1957,19 @@ const app = {
                 const rows = {};
                 document.querySelectorAll('.as-in').forEach(inp => { const v = inp.value.replace(/[,\s]/g, ''); if (!v) return; (rows[inp.dataset.k] = rows[inp.dataset.k] || {})[inp.dataset.f] = v; });
                 const sn = document.getElementById('as-srcn').value.trim(), su = document.getElementById('as-srcu').value.trim();
-                send({ month: sel.value, rows, industry: document.getElementById('as-ind').value.replace(/[,\s]/g, '') || null,
+                send({ seg, month: sel.value, rows, industry: document.getElementById('as-ind').value.replace(/[,\s]/g, '') || null,
                        industry_ly: document.getElementById('as-indly').value.replace(/[,\s]/g, '') || null,
                        sources: su ? [[sn || 'Source', su]] : [] }, '✓ Saved');
             });
             document.getElementById('as-del').addEventListener('click', () => {
-                if (!window.confirm || window.confirm('Delete ' + sel.options[sel.selectedIndex].text + '?')) send({ month: sel.value, delete: true }, '✓ Deleted');
+                if (!window.confirm || window.confirm('Delete ' + sel.options[sel.selectedIndex].text + '?')) send({ seg, month: sel.value, delete: true }, '✓ Deleted');
             });
         };
 
         const render = () => {
             const el = document.getElementById('as-body'); if (!el || !data) return;
             const M = data.months, C = data.companies;
-            if (!M.length) { el.innerHTML = '<div class="card" style="text-align:center;padding:36px;color:var(--text-secondary)">No car sales data yet.</div>'; return; }
+            if (!M.length) { el.innerHTML = '<div class="card" style="text-align:center;padding:36px;color:var(--text-secondary)">No sales data yet.</div>'; return; }
             const L = M[M.length - 1], li = M.length - 1;
             let h = '';
             // status
@@ -1980,9 +1994,9 @@ const app = {
             // table
             const th = 'padding:9px 10px;font-size:11px;text-transform:uppercase;color:var(--text-secondary);font-weight:700;white-space:nowrap';
             const td = 'padding:9px 10px;border-top:1px solid var(--border-color);white-space:nowrap;font-variant-numeric:tabular-nums';
-            h += '<div class="card" style="padding:0;overflow:hidden"><div style="padding:14px 16px 6px"><div class="section-title" style="margin:0">Sales by carmaker <span style="font-size:11px;font-weight:500;color:var(--text-secondary)">· units sold in India · % vs same month last year</span></div></div>'
+            h += '<div class="card" style="padding:0;overflow:hidden"><div style="padding:14px 16px 6px"><div class="section-title" style="margin:0">Sales by ' + S().maker.toLowerCase() + ' <span style="font-size:11px;font-weight:500;color:var(--text-secondary)">· units sold in India · % vs same month last year</span></div></div>'
                + '<div id="as-tbl" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr>'
-               + '<th style="' + th + ';text-align:left;position:sticky;left:0;background:var(--bg-card)">Carmaker</th>'
+               + '<th style="' + th + ';text-align:left;position:sticky;left:0;background:var(--bg-card)">' + S().maker + '</th>'
                + M.map((mo, i) => '<th style="' + th + ';text-align:right' + (i === li ? ';color:var(--text-primary)' : '') + '">' + esc(mo.short) + '</th>').join('')
                + '<th style="' + th + ';text-align:right">vs ' + esc(M.length > 1 ? M[li - 1].short.split(' ')[0] : 'prev') + '</th><th style="' + th + ';text-align:right">Share</th></tr></thead><tbody>';
             C.forEach(c => {
@@ -1993,7 +2007,7 @@ const app = {
                    + '<td style="' + td + ';text-align:right">' + pct(lc.mom) + '</td>'
                    + '<td style="' + td + ';text-align:right;font-weight:700">' + (lc.share !== null ? lc.share + '%' : '—') + '</td></tr>';
             });
-            h += '<tr><td style="' + td + ';border-top:2px solid var(--border-color);position:sticky;left:0;background:var(--bg-card)"><b>Total (carmakers above)</b></td>'
+            h += '<tr><td style="' + td + ';border-top:2px solid var(--border-color);position:sticky;left:0;background:var(--bg-card)"><b>Total (' + (seg === 'pv' ? 'carmakers' : 'makers') + ' above)</b></td>'
                + M.map((mo, i) => '<td style="' + td + ';border-top:2px solid var(--border-color);text-align:right"><div style="font-weight:800">' + n(mo.total) + '</div><div style="font-size:11.5px">' + pct(mo.total_yoy) + '</div></td>').join('')
                + '<td style="' + td + ';border-top:2px solid var(--border-color);text-align:right">' + pct(L.total_mom) + '</td><td style="' + td + ';border-top:2px solid var(--border-color);text-align:right;font-weight:700">100%</td></tr>';
             const ind = M.filter(mo => mo.industry);
@@ -2003,22 +2017,23 @@ const app = {
             h += '</tbody></table></div></div>';
             // chart
             h += '<div class="card" style="margin-top:16px"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">'
-               + '<div class="section-title" style="margin:0">Trend · top 6 carmakers</div>'
+               + '<div class="section-title" style="margin:0">Trend · top 6 ' + S().makers + '</div>'
                + '<div style="display:flex;gap:6px">' + [['units', 'Units'], ['share', 'Market share']].map(([k, t]) => '<button class="as-mode btn" data-m="' + k + '" style="padding:5px 12px;font-size:12px;' + (mode === k ? '' : 'background:transparent;color:var(--text-primary);border:1px solid var(--border-color)') + '">' + t + '</button>').join('') + '</div></div>'
                + '<div id="as-chart"></div><div style="display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px;font-size:12px;color:var(--text-secondary)">'
                + C.slice(0, 6).map(c => '<span><span style="display:inline-block;width:10px;height:3px;border-radius:2px;background:' + c.color + ';vertical-align:middle;margin-right:5px"></span>' + esc(c.name) + '</span>').join('') + '</div></div>';
             // filings
             const F = data.filings || [];
-            h += '<div class="card" style="margin-top:16px"><div class="section-title">📄 Official sales filings on NSE <span style="font-size:11px;font-weight:500;color:var(--text-secondary)">· listed carmakers, last 7 days, checked every 5 minutes</span></div>'
+            h += '<div class="card" style="margin-top:16px"><div class="section-title">📄 Official sales filings on NSE <span style="font-size:11px;font-weight:500;color:var(--text-secondary)">· listed ' + S().makers + ', last 7 days, checked every 5 minutes</span></div>'
                + (F.length ? '<div style="display:grid;gap:8px">' + F.map(f => '<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;padding:8px 0;border-top:1px solid var(--border-color)">'
                     + '<div style="min-width:0;flex:1 1 260px"><b style="color:var(--text-primary)">' + esc(f.company) + '</b>' + (f.symbol ? app.stockLinks(f.symbol) : '') + '<div style="font-size:12px;color:var(--text-secondary);margin-top:2px">' + esc(f.headline || '') + '</div></div>'
                     + '<div style="text-align:right;font-size:12px;color:var(--text-secondary)">' + esc(f.when) + (f.pdf_url ? '<div><a href="' + esc(f.pdf_url) + '" target="_blank" rel="noopener" style="color:var(--text-accent);font-weight:700;text-decoration:none">Open filing ↗</a></div>' : '') + '</div></div>').join('') + '</div>'
-                    : '<div style="font-size:13px;color:var(--text-secondary);line-height:1.6">No sales filings in the last 7 days. Maruti Suzuki, Tata Motors PV, Mahindra and Hyundai file their monthly numbers on the 1st. They will show here within a few minutes.</div>')
+                    : '<div style="font-size:13px;color:var(--text-secondary);line-height:1.6">No sales filings in the last 7 days. ' + S().noFilings + ' They will show here within a few minutes.</div>')
                + '</div>';
             // notes + sources
             h += '<div class="card" style="margin-top:16px;font-size:12.5px;color:var(--text-secondary);line-height:1.7"><div class="section-title">ℹ️ About these numbers</div>'
-               + '<div>• These are <b>dispatches from factories to dealers</b> (wholesales), which is what carmakers report on the 1st. Showroom sales to buyers (VAHAN registrations) come out separately and differ month to month.</div>'
-               + '<div>• Domestic passenger vehicles only (cars, SUVs, MPVs). Exports and supplies to other carmakers are excluded. Skoda and Volkswagen are combined.</div>'
+               + '<div>• These are <b>dispatches from factories to dealers</b> (wholesales), which is what the makers report on the 1st. Showroom sales to buyers (VAHAN registrations) come out separately and differ month to month.</div>'
+               + '<div>• ' + S().scope + '</div>'
+               + M.filter(mo => mo.note).map(mo => '<div>• ' + esc(mo.note) + '</div>').join('')
                + '<div>• Festive timing moves sales between months (Navratri/Diwali fell in Sep–Oct 2026), so compare with the same month last year as well as last month.</div>'
                + (nr ? '<div>• <b>Next update:</b> ' + esc(nr.label) + ' numbers, due ' + dLong(nr.date) + '.</div>' : '')
                + '<div style="margin-top:6px"><b>Sources:</b> ' + M.map(mo => esc(mo.short) + ': ' + (mo.sources.length ? mo.sources.map(s => '<a href="' + esc(s[1]) + '" target="_blank" rel="noopener" style="color:var(--text-accent);text-decoration:none">' + esc(s[0]) + '</a>').join(', ') : 'entered by admin')).join(' · ') + '</div></div>';
@@ -2039,10 +2054,26 @@ const app = {
         };
 
         window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (alive()) lineChart(document.getElementById('as-chart')); }, 150); });
-        (async () => {
-            try { data = await api.fetchAutoSales(); if (alive()) render(); }
-            catch (e) { const el = document.getElementById('as-body'); if (el) el.innerHTML = '<div class="card" style="text-align:center;padding:36px;color:var(--red)">Could not load car sales: ' + esc(e.message) + '</div>'; }
-        })();
+        const paintHead = () => {
+            const tabs = document.getElementById('as-tabs'); if (!tabs) return;
+            tabs.innerHTML = Object.keys(SEGS).map(k => '<button class="as-seg btn" role="tab" aria-selected="' + (k === seg) + '" data-s="' + k + '" style="padding:7px 16px;font-size:13px;font-weight:700;' + (k === seg ? '' : 'background:transparent;color:var(--text-primary);border:1px solid var(--border-color)') + '">' + SEGS[k].tab + '</button>').join('');
+            document.getElementById('as-title').textContent = S().title;
+            document.getElementById('as-intro').innerHTML = S().intro;
+            tabs.querySelectorAll('.as-seg').forEach(b => b.addEventListener('click', () => {
+                if (b.dataset.s === seg) return;
+                seg = b.dataset.s;
+                try { localStorage.setItem('mw_autosales_seg', seg); } catch (e) {}
+                load();
+            }));
+        };
+        const load = async () => {
+            const my = ++reqId; data = null; paintHead();
+            const el = document.getElementById('as-body');
+            if (el) el.innerHTML = '<div class="card" style="text-align:center;padding:36px"><span class="spinner"></span></div>';
+            try { const d = await api.fetchAutoSales(seg); if (my !== reqId || !alive()) return; data = d; render(); }
+            catch (e) { if (my !== reqId) return; const el2 = document.getElementById('as-body'); if (el2) el2.innerHTML = '<div class="card" style="text-align:center;padding:36px;color:var(--red)">Could not load sales: ' + esc(e.message) + '</div>'; }
+        };
+        load();
     },
 
     renderResults(container) {

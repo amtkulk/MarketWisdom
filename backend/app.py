@@ -67,7 +67,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v71"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v72"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -3428,10 +3428,10 @@ def api_orders_pdf():
 
 @app.route("/api/auto-sales", methods=["GET"])
 def api_auto_sales():
-    """Monthly car-sales tracker: last 4 months by carmaker + latest NSE sales filings."""
+    """Monthly sales tracker (?seg=pv cars, default · ?seg=2w two-wheelers): last 4 months by maker + NSE sales filings."""
     import auto_sales
     try:
-        return jsonify(auto_sales.build_view())
+        return jsonify(auto_sales.build_view(seg=request.args.get("seg")))
     except Exception as e:
         return jsonify({"error": "Could not build car sales: " + str(e)[:120]}), 500
 
@@ -3444,17 +3444,18 @@ def api_auto_sales_save():
         return err
     import auto_sales
     body = request.get_json(silent=True) or {}
+    seg = auto_sales.segment_key(body.get("seg") or request.args.get("seg"))
     try:
         if body.get("delete"):
-            auto_sales.delete_month(body.get("month"), user=u.get("email"))
+            auto_sales.delete_month(body.get("month"), user=u.get("email"), seg=seg)
         else:
             auto_sales.save_month(body.get("month"), body.get("rows"), body.get("sources"),
-                                  body.get("industry"), body.get("industry_ly"), user=u.get("email"))
+                                  body.get("industry"), body.get("industry_ly"), user=u.get("email"), seg=seg)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except Exception as e:
         return jsonify({"error": "Could not save: " + str(e)[:120]}), 500
-    return jsonify(auto_sales.build_view())
+    return jsonify(auto_sales.build_view(seg=seg))
 
 
 @app.route("/api/results/nifty50")
