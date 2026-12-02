@@ -60,7 +60,13 @@ def _wrap(fn):
 
 def _seg(v):
     v = (v or "EQ").upper()
-    return v if v in ("EQ", "FO") else "EQ"
+    return v if v in paper.SEGS else "EQ"
+
+
+def _dseg(v):
+    """F&O or commodities (the contract-based segments)."""
+    v = (v or "FO").upper()
+    return v if v in paper.DERIV else "FO"
 
 
 @paper_bp.before_app_request
@@ -72,7 +78,8 @@ def _bg():
 def p_status():
     st = angel.status()
     u = _user()
-    out = {"live": st["configured"], "market_open": paper.market_open(), "capital": paper.CAPITAL}
+    out = {"live": st["configured"], "market_open": paper.market_open(), "capital": paper.CAPITAL,
+           "mcx_open": paper.market_open(seg="MCX"), "mcx_close": paper.mcx_close(paper.now_ist().date()).strftime("%-I:%M %p")}
     if u and u.get("is_admin"):
         out["admin"] = st
     return jsonify(out)
@@ -111,7 +118,7 @@ def p_search():
     def go():
         if seg == "EQ":
             return {"items": angel.search_equity(q) if angel.configured() else []}
-        und = [x for x in angel.underlyings() if x.startswith((q or "").upper())]
+        und = [x for x in angel.underlyings(paper.EXCH.get(seg, "NFO")) if x.startswith((q or "").upper())]
         return {"items": und[:15]}
     return _wrap(go)
 
@@ -121,7 +128,9 @@ def p_underlyings():
     u, err = _need_member()
     if err:
         return err
-    return _wrap(lambda: {"items": angel.underlyings(), "indices": [i for i in angel.INDEX_NAMES]})
+    seg = _dseg(request.args.get("seg"))
+    return _wrap(lambda: {"items": angel.underlyings(paper.EXCH[seg]),
+                          "indices": [i for i in angel.INDEX_NAMES] if seg == "FO" else []})
 
 
 @paper_bp.route("/api/paper/chain")
@@ -130,7 +139,9 @@ def p_chain():
     if err:
         return err
     a = request.args
-    return _wrap(lambda: paper.chain(a.get("und", "NIFTY"), a.get("expiry"), min(25, max(4, int(a.get("n", 12))))))
+    seg = _dseg(a.get("seg"))
+    return _wrap(lambda: paper.chain(a.get("und", "NIFTY" if seg == "FO" else "CRUDEOIL"), a.get("expiry"),
+                                     min(25, max(4, int(a.get("n", 12)))), seg))
 
 
 @paper_bp.route("/api/paper/order", methods=["POST"])
@@ -145,7 +156,7 @@ def p_order():
         if seg == "EQ":
             o, _ = paper.place_equity(u["email"], b.get("symbol"), b.get("side"), b.get("qty"), b.get("product"), u.get("name", ""))
         else:
-            o, _ = paper.place_fo(u["email"], b.get("legs"), b.get("strategy"), u.get("name", ""))
+            o, _ = paper.place_fo(u["email"], b.get("legs"), b.get("strategy"), u.get("name", ""), seg=seg)
         return {"order": o, "account": paper.summary(u["email"], seg, u.get("name", ""))}
     return _wrap(go)
 
@@ -166,7 +177,7 @@ def p_close():
                 raise paper.PaperError("Position not found.")
             paper.place_equity(u["email"], p["symbol"], "SELL" if p["qty"] > 0 else "BUY", abs(p["qty"]), p["product"], u.get("name", ""))
         else:
-            paper.close_fo(u["email"], keys=b.get("keys"), strategy=b.get("strategy"), name=u.get("name", ""))
+            paper.close_fo(u["email"], keys=b.get("keys"), strategy=b.get("strategy"), name=u.get("name", ""), seg=seg)
         return {"account": paper.summary(u["email"], seg, u.get("name", ""))}
     return _wrap(go)
 
@@ -182,13 +193,14 @@ def p_strategy():
     if err:
         return err
     b = request.get_json(silent=True) or {}
+    seg = _dseg(b.get("seg"))
 
     def go():
         legs = b.get("legs")
         if not legs:
             legs = paper.build(b.get("und", "NIFTY"), b.get("expiry"), b.get("template"), b.get("lots", 1),
-                               b.get("gap", 2), b.get("width", 2))
-        pv = paper.preview(legs, b.get("und"))
+                               b.get("gap", 2), b.get("width", 2), seg=seg)
+        pv = paper.preview(legs, b.get("und"), seg=seg)
         pv["template"] = b.get("template")
         pv["name"] = paper.TEMPLATES.get(b.get("template"), "Custom basket")
         return pv

@@ -26,7 +26,13 @@ import uuid
 
 import angel
 
-CAPITAL = {"EQ": 500000.0, "FO": 1000000.0}
+CAPITAL = {"EQ": 500000.0, "FO": 1000000.0, "MCX": 1000000.0}
+SEGS = tuple(CAPITAL)
+DERIV = ("FO", "MCX")                        # segments traded with contracts (lots, margin, expiry)
+EXCH = {"FO": "NFO", "MCX": "MCX"}
+SEG_LABEL = {"EQ": "Equity", "FO": "F&O", "MCX": "Commodity"}
+MCX_OPEN = dt.time(9, 0)
+MCX_HOLIDAY_OPEN = dt.time(17, 0)            # on most NSE holidays MCX still has its evening session
 MIS_MARGIN = 0.20
 MIS_SQUAREOFF = dt.time(15, 20)
 OPEN, CLOSE = dt.time(9, 15), dt.time(15, 30)
@@ -64,15 +70,38 @@ def is_trading_day(d):
         return d.weekday() < 5
 
 
-def market_open(n=None):
+def mcx_close(d):
+    """MCX closes at 11:55 PM while the US is on winter time (Nov–Mar) and 11:30 PM otherwise."""
+    try:
+        from zoneinfo import ZoneInfo
+        noon = dt.datetime(d.year, d.month, d.day, 12, tzinfo=ZoneInfo("America/New_York"))
+        summer = bool(noon.dst())
+    except Exception:
+        summer = 3 <= d.month <= 10
+    return dt.time(23, 30) if summer else dt.time(23, 55)
+
+
+def close_time(seg, d):
+    return mcx_close(d) if seg == "MCX" else CLOSE
+
+
+def market_open(n=None, seg="EQ"):
     n = n or now_ist()
+    if seg == "MCX":
+        if n.weekday() >= 5:
+            return False
+        start = MCX_OPEN if is_trading_day(n.date()) else MCX_HOLIDAY_OPEN
+        return start <= n.time() < mcx_close(n.date())
     return is_trading_day(n.date()) and OPEN <= n.time() < CLOSE
 
 
-def _check_hours():
+def _check_hours(seg="EQ"):
     if os.environ.get("PAPER_ALLOW_OFFHOURS") == "1":
         return
-    if not market_open():
+    if not market_open(seg=seg):
+        if seg == "MCX":
+            raise PaperError("MCX is closed. Commodity orders can be placed 9:00 AM – %s on weekdays."
+                             % mcx_close(now_ist().date()).strftime("%-I:%M PM"))
         raise PaperError("The market is closed. Orders can be placed 9:15 AM – 3:30 PM on NSE trading days.")
 
 
@@ -134,24 +163,29 @@ def eq_quotes(symbols):
     return out
 
 
-def fo_quotes(tokens):
-    """{token: quote} for NFO contracts (Angel only)."""
+def fo_quotes(tokens, seg="FO"):
+    """{token: quote} for NFO / MCX contracts (Angel only)."""
     if not tokens:
         return {}
-    q = angel.quotes([("NFO", str(t)) for t in tokens])
+    q = angel.quotes([(EXCH[seg], str(t)) for t in tokens])
     return {k[1]: v for k, v in q.items()}
 
 
-def spot_quote(und):
-    k = angel.spot_key(und)
-    q = angel.quotes([k]).get(k) if k else None
-    if q and q.get("ltp"):
-        return q
-    fut = angel.futures(und)                              # index spot missing → nearest future
+def spot_quote(und, seg="FO", expiry=None):
+    """The underlying's price. Commodities have no spot on the exchange: their options are on
+    the future, so the price used is the nearest future expiring on/after `expiry`."""
+    if seg != "MCX":
+        k = angel.spot_key(und)
+        q = angel.quotes([k]).get(k) if k else None
+        if q and q.get("ltp"):
+            return q
+    fut = angel.futures(und, exch=EXCH[seg])               # index spot missing → nearest future
+    if expiry:
+        fut = [c for c in fut if c[3] >= expiry] or fut
     if fut:
-        f = fo_quotes([fut[0][0]]).get(fut[0][0])
+        f = fo_quotes([fut[0][0]], seg).get(fut[0][0])
         if f and f.get("ltp"):
-            return dict(f, from_future=True)
+            return dict(f, from_future=True, future=fut[0][1])
     return None
 
 
@@ -173,7 +207,13 @@ def margin_api(legs):
 #   GST        18% on brokerage + exchange + SEBI + IPFT
 #   DP         ₹20 + GST per stock per day when Delivery shares are sold (CDSL + Angel), none otherwise
 # Angel's first-30-days free brokerage offer for new accounts is not applied.
+# MCX (commodity, non-agri) — Angel One rate card + MCX:
+#   brokerage ₹20 per executed order · CTT futures 0.01% sell, options 0.05% sell (on premium)
+#   MCX transaction charges futures 0.0021%, options 0.0418% (premium) · SEBI ₹10/crore
+#   stamp (buy) futures 0.002%, options 0.003% · GST 18% on brokerage + transaction + SEBI · no IPFT
 RATES = {
+    "MCXFUT": {"stt_buy": 0.0, "stt_sell": 0.0001, "exch": 0.000021, "stamp": 0.00002, "ipft": 0.0},
+    "MCXOPT": {"stt_buy": 0.0, "stt_sell": 0.0005, "exch": 0.000418, "stamp": 0.00003, "ipft": 0.0},
     "CNC": {"stt_buy": 0.001, "stt_sell": 0.001, "exch": 0.000030699, "stamp": 0.00015},
     "MIS": {"stt_buy": 0.0, "stt_sell": 0.00025, "exch": 0.000030699, "stamp": 0.00003},
     "FUT": {"stt_buy": 0.0, "stt_sell": 0.0005, "exch": 0.000018299, "stamp": 0.00002},
@@ -192,11 +232,14 @@ def charge_breakdown(seg, product, side, qty, px, kind=None, dp=False):
     if seg == "EQ":
         r = RATES["CNC" if product == "CNC" else "MIS"]
         brok = max(5.0, min(20.0, 0.001 * t))
+    elif seg == "MCX":
+        r = RATES["MCXFUT" if kind == "FUT" else "MCXOPT"]
+        brok = 20.0
     else:
         r = RATES["FUT" if kind == "FUT" else "OPT"]
         brok = 20.0
-    stt = (r["stt_buy"] if buy else r["stt_sell"]) * t
-    exch, sebi, ipft = r["exch"] * t, SEBI_RATE * t, IPFT_RATE * t
+    stt = (r["stt_buy"] if buy else r["stt_sell"]) * t                 # CTT for commodities
+    exch, sebi, ipft = r["exch"] * t, SEBI_RATE * t, r.get("ipft", IPFT_RATE) * t
     stamp = r["stamp"] * t if buy else 0.0
     dpc = DP_CHARGE if (dp and seg == "EQ" and product == "CNC" and not buy) else 0.0
     gst = GST_RATE * (brok + exch + sebi + ipft + dpc)
@@ -348,10 +391,10 @@ def place_equity(email, symbol, side, qty, product, name=""):
 
 # ── F&O ────────────────────────────────────────────────────────────────────
 
-def _fo_pos(contract_tuple, und):
+def _fo_pos(contract_tuple, und, seg="FO"):
     tok, tsym, kind, exp, strike, lot, tick, cls = contract_tuple
     return {"key": tok, "token": tok, "tsym": tsym, "und": und, "kind": kind, "expiry": exp, "strike": strike,
-            "lot": lot, "cls": cls, "qty": 0, "avg": 0.0, "realized": 0.0}
+            "lot": lot, "cls": cls, "exch": EXCH[seg], "qty": 0, "avg": 0.0, "realized": 0.0}
 
 
 def _approx_margin(positions, spots):
@@ -367,8 +410,8 @@ def _approx_margin(positions, spots):
         s = spots.get(und)
         if not s:
             continue
-        idx = legs[0]["cls"] == "IDX"
-        rng, expo = (0.12, 0.02) if idx else (0.20, 0.035)
+        cls = legs[0]["cls"]
+        rng, expo = {"IDX": (0.12, 0.02), "COM": (0.10, 0.03)}.get(cls, (0.20, 0.035))
         shorts = [p for p in legs if p["qty"] < 0 or p["kind"] == "FUT"]
         if not shorts:
             continue
@@ -397,7 +440,7 @@ def margin_required(positions, spots=None, ltps=None):
     if not risky:
         return 0.0, "none"
     ltps = ltps or {}
-    legs = [{"exchange": "NFO", "token": p["token"], "qty": abs(p["qty"]), "side": "BUY" if p["qty"] > 0 else "SELL",
+    legs = [{"exchange": p.get("exch") or "NFO", "token": p["token"], "qty": abs(p["qty"]), "side": "BUY" if p["qty"] > 0 else "SELL",
              "product": "CARRYFORWARD", "price": ltps.get(p["token"]) or p["avg"]} for p in pos]
     try:
         if not angel.configured():
@@ -411,12 +454,12 @@ def margin_required(positions, spots=None, ltps=None):
         return _approx_margin(pos, spots or {}), "estimate (Angel's calculator unavailable)"
 
 
-def _resolve_legs(legs):
+def _resolve_legs(legs, seg="FO"):
     out = []
     for l in legs or []:
-        und, c = angel.contract(l.get("token"))
+        und, c = angel.contract(l.get("token"), exch=EXCH[seg])
         if not c:
-            raise PaperError("Unknown contract %s; refresh the option chain." % l.get("token"))
+            raise PaperError("Unknown contract %s; refresh the %s." % (l.get("token"), "commodity prices" if seg == "MCX" else "option chain"))
         side = (l.get("side") or "").upper()
         try:
             lots = int(l.get("lots"))
@@ -436,11 +479,12 @@ def _resolve_legs(legs):
 
 def fo_marks(acc, extra_tokens=()):
     """Quotes for all open positions (+extra tokens) and the spots of their underlyings."""
+    seg = acc["seg"]
     toks = [p["token"] for p in acc["positions"].values()] + [str(t) for t in extra_tokens]
-    q = fo_quotes(list(dict.fromkeys(toks)))
+    q = fo_quotes(list(dict.fromkeys(toks)), seg)
     spots = {}
     for und in {p["und"] for p in acc["positions"].values()}:
-        sq = spot_quote(und)
+        sq = spot_quote(und, seg)
         if sq:
             spots[und] = sq["ltp"]
     return q, spots
@@ -462,16 +506,17 @@ def _fo_numbers(positions, ltp):
     return short_liab, long_val, fut_mtm, unreal
 
 
-def place_fo(email, legs, strategy=None, name=""):
-    _check_hours()
-    rl = _resolve_legs(legs)
-    with _lock(_key(email, "FO")):
-        acc = load(email, "FO", name)
+def place_fo(email, legs, strategy=None, name="", seg="FO"):
+    seg = seg if seg in DERIV else "FO"
+    _check_hours(seg)
+    rl = _resolve_legs(legs, seg)
+    with _lock(_key(email, seg)):
+        acc = load(email, seg, name)
         sweep(acc)
         q, spots = fo_marks(acc, [l["c"][0] for l in rl])
         for l in rl:
             if l["und"] not in spots:
-                sq = spot_quote(l["und"])
+                sq = spot_quote(l["und"], seg)
                 if sq:
                     spots[l["und"]] = sq["ltp"]
         positions = {k: dict(v) for k, v in acc["positions"].items()}
@@ -482,13 +527,13 @@ def place_fo(email, legs, strategy=None, name=""):
             px = _fill_price(q.get(c[0]), l["side"])
             if not px:
                 raise PaperError("No live price for %s right now; try again in a moment." % c[1])
-            pos = positions.get(c[0]) or _fo_pos(c, l["und"])
+            pos = positions.get(c[0]) or _fo_pos(c, l["und"], seg)
             before = pos["qty"]
             dq = l["qty"] if l["side"] == "BUY" else -l["qty"]
             if not before or (before > 0) == (dq > 0) or abs(dq) > abs(before):
                 reduce_only = False
             r = _apply(pos, dq, px)
-            bd = charge_breakdown("FO", "NRML", l["side"], l["qty"], px, c[2])
+            bd = charge_breakdown(seg, "NRML", l["side"], l["qty"], px, c[2])
             ch = bd["total"]
             bds.append(bd)
             if c[2] == "FUT":
@@ -517,20 +562,21 @@ def place_fo(email, legs, strategy=None, name=""):
         tot_bd = _sum_bd(bds)
         _book_charges(acc, tot_bd)
         acc["blocked"], acc["blocked_at"], acc["margin_src"] = blocked, time.time(), src
-        o = _order(acc, seg="FO", strategy=strategy, group=gid, legs=fills, charges=tot_bd["total"], charges_detail=tot_bd,
+        o = _order(acc, seg=seg, strategy=strategy, group=gid, legs=fills, charges=tot_bd["total"], charges_detail=tot_bd,
                    realized=round(realized_tot, 2), margin_after=blocked, margin_src=src)
         save(acc)
         return o, acc
 
 
-def close_fo(email, keys=None, strategy=None, name=""):
+def close_fo(email, keys=None, strategy=None, name="", seg="FO"):
     """Square off positions (by token keys, or every leg of a strategy group)."""
-    acc = load(email, "FO", name)
+    seg = seg if seg in DERIV else "FO"
+    acc = load(email, seg, name)
     pos = [p for p in acc["positions"].values() if (keys and p["key"] in keys) or (strategy and p.get("strategy") == strategy)]
     if not pos:
         raise PaperError("Nothing to close.")
     legs = [{"token": p["token"], "side": "SELL" if p["qty"] > 0 else "BUY", "lots": abs(p["qty"]) // p["lot"]} for p in pos]
-    return place_fo(email, legs, strategy=("Exit: " + pos[0].get("strategy_name", "")) if strategy else None, name=name)
+    return place_fo(email, legs, strategy=("Exit: " + pos[0].get("strategy_name", "")) if strategy else None, name=name, seg=seg)
 
 
 # ── settlement: intraday square-off + expiry ───────────────────────────────
@@ -559,19 +605,27 @@ def sweep(acc, n=None):
                        charges=ch, charges_detail=bd, realized=round(r, 2), note="Auto square-off (intraday, 3:20 PM)")
                 changed = True
     else:
+        seg = acc["seg"]
         today = n.date().isoformat()
-        due = [p for p in acc["positions"].values() if p["expiry"] < today or (p["expiry"] == today and n.time() >= CLOSE)]
+        cl = close_time(seg, n.date())
+        due = [p for p in acc["positions"].values() if p["expiry"] < today or (p["expiry"] == today and n.time() >= cl)]
         if due:
-            spots = {}
-            for und in {p["und"] for p in due}:
+            spots, own = {}, {}
+            if seg == "MCX":
+                # a commodity future settles at its own last price; an option on its underlying future
                 try:
-                    sq = spot_quote(und)
+                    own = {t: v["ltp"] for t, v in fo_quotes([p["token"] for p in due], seg).items() if v.get("ltp")}
+                except Exception:
+                    own = {}
+            for und, exp in {(p["und"], p["expiry"]) for p in due}:
+                try:
+                    sq = spot_quote(und, seg, exp if seg == "MCX" else None)
                     if sq:
                         spots[und] = sq["ltp"]
                 except Exception:
                     pass
             for p in due:
-                s = spots.get(p["und"])
+                s = own.get(p["token"]) if (seg == "MCX" and p["kind"] == "FUT") else spots.get(p["und"])
                 if s is None:
                     if p["expiry"] == today:
                         continue                                  # try again when a price is available
@@ -584,7 +638,7 @@ def sweep(acc, n=None):
                 r = _apply(p, -q0, val)
                 # STT on exercise: a bought option that expires in the money pays 0.15% of its settlement value
                 bd = {k: 0.0 for k in CHARGE_PARTS}
-                if p["kind"] != "FUT" and q0 > 0 and val > 0:
+                if seg != "MCX" and p["kind"] != "FUT" and q0 > 0 and val > 0:
                     bd["stt"] = round(OPT_EXERCISE_STT * q0 * val, 2)
                 bd["total"] = round(bd["stt"], 2)
                 # futures: the profit or loss is paid; options: a long receives qty × value, a short pays it
@@ -592,10 +646,12 @@ def sweep(acc, n=None):
                 acc["realized"] = round(acc["realized"] + r, 2)
                 _book_charges(acc, bd)
                 acc["positions"].pop(p["key"], None)
-                _order(acc, seg="FO", legs=[{"token": p["token"], "tsym": p["tsym"], "side": "EXPIRY", "qty": 0,
-                                             "price": round(val, 2), "realized": round(r, 2)}],
+                _order(acc, seg=seg, legs=[{"token": p["token"], "tsym": p["tsym"], "side": "EXPIRY", "qty": 0,
+                                            "price": round(val, 2), "realized": round(r, 2)}],
                        charges=bd["total"], charges_detail=bd, realized=round(r, 2),
-                       note="Expiry settlement at %s" % ("intrinsic value" + (" (STT on exercise 0.15%)" if bd["stt"] else "") if p["kind"] != "FUT" else "spot close"))
+                       note="Expiry settlement at %s" % (
+                           ("intrinsic value vs the underlying future" if seg == "MCX" else "intrinsic value" + (" (STT on exercise 0.15%)" if bd["stt"] else ""))
+                           if p["kind"] != "FUT" else ("last traded price" if seg == "MCX" else "spot close")))
                 changed = True
             if changed:
                 acc["blocked_at"] = 0
@@ -612,7 +668,7 @@ def summary(email, seg, name=""):
             save(acc)
         if seg == "EQ":
             return _eq_summary(acc)
-        return _fo_summary(acc)
+        return _fo_summary(acc)          # F&O and commodities
 
 
 def _eq_summary(acc):
@@ -684,7 +740,8 @@ def _common(acc, d):
     d.update({"seg": acc["seg"], "capital": acc["capital"], "cash": round(acc["cash"], 2), "realized": acc["realized"],
               "charges": acc["charges"], "charges_by": acc.get("charges_by") or {}, "refills": acc["refills"], "created": acc["created"],
               "total_pnl": round(d["account_value"] - acc["capital"], 2),
-              "orders": list(reversed(acc["orders"][-60:])), "market_open": market_open(),
+              "orders": list(reversed(acc["orders"][-60:])), "market_open": market_open(seg=acc["seg"]),
+              "close_time": close_time(acc["seg"], now_ist().date()).strftime("%-I:%M %p"),
               "can_request": d["available"] < acc["capital"] * REFILL_BELOW and not pend,
               "pending_request": pend[0] if pend else None, "refill_below": acc["capital"] * REFILL_BELOW})
     return d
@@ -703,23 +760,25 @@ def users_overview():
     accs = []
     for k in _db().paper_keys("paper:"):
         parts = k.split(":")
-        if len(parts) == 3 and parts[2] in ("EQ", "FO"):
+        if len(parts) == 3 and parts[2] in SEGS:
             a = _db().paper_get(k)
             if a:
                 accs.append(a)
     eq_syms = sorted({p["symbol"] for a in accs if a["seg"] == "EQ" for p in a["positions"].values()})
-    fo_toks = sorted({str(p["token"]) for a in accs if a["seg"] == "FO" for p in a["positions"].values()})
-    eq_q, fo_q, live = {}, {}, True
+    der_toks = {sg: sorted({str(p["token"]) for a in accs if a["seg"] == sg for p in a["positions"].values()}) for sg in DERIV}
+    eq_q, der_q, live = {}, {}, True
     try:
         eq_q = eq_quotes(eq_syms) if eq_syms else {}
     except Exception as e:
         print(f"[Paper] overview EQ quotes: {e}")
         live = False
-    try:
-        fo_q = fo_quotes(fo_toks) if fo_toks else {}
-    except Exception as e:
-        print(f"[Paper] overview F&O quotes: {e}")
-        live = False
+    for sg in DERIV:
+        try:
+            der_q[sg] = fo_quotes(der_toks[sg], sg) if der_toks[sg] else {}
+        except Exception as e:
+            print(f"[Paper] overview {sg} quotes: {e}")
+            der_q[sg] = {}
+            live = False
 
     users = {}
     for a in accs:
@@ -736,7 +795,7 @@ def users_overview():
                     mis_unreal += pnl
             value = a["cash"] + hold_val + mis_unreal
         else:
-            ltp = {t: (v.get("ltp") or 0) for t, v in fo_q.items() if v.get("ltp")}
+            ltp = {t: (v.get("ltp") or 0) for t, v in der_q[a["seg"]].items() if v.get("ltp")}
             short_liab, long_val, fut_mtm, unreal = _fo_numbers(pos, ltp)
             value = a["cash"] + long_val - short_liab + fut_mtm
         trades = [o for o in a.get("orders") or [] if _is_trade(o)]
@@ -751,18 +810,21 @@ def users_overview():
             "started": a.get("created"), "active": bool(trades or pos)}
     out = []
     for u in users.values():
-        act = [s for s in ("EQ", "FO") if (u["seg"].get(s) or {}).get("active")]
-        u["using"] = {("EQ",): "Equity", ("FO",): "F&O", ("EQ", "FO"): "Both"}.get(tuple(act), "Not traded yet")
+        act = [s for s in SEGS if (u["seg"].get(s) or {}).get("active")]
+        u["using_segs"] = act
+        u["using"] = ("All three" if len(act) == 3 else " + ".join(SEG_LABEL[s] for s in act)) if act else "Not traded yet"
         u["total_pnl"] = round(sum(x["pnl"] for x in u["seg"].values()), 2)
         lt = [x["last_trade"] for x in u["seg"].values() if x["last_trade"]]
         u["last_trade"] = max(lt, key=lambda t: dt.datetime.strptime(t, "%d %b %Y %H:%M:%S")) if lt else None
         out.append(u)
     out.sort(key=lambda u: (u["using"] == "Not traded yet",
                             -(dt.datetime.strptime(u["last_trade"], "%d %b %Y %H:%M:%S").timestamp() if u["last_trade"] else 0)))
-    tot = {s: round(sum((u["seg"].get(s) or {}).get("pnl", 0) for u in out), 2) for s in ("EQ", "FO")}
+    tot = {s: round(sum((u["seg"].get(s) or {}).get("pnl", 0) for u in out), 2) for s in SEGS}
     return {"users": out, "count": len(out),
             "trading": sum(1 for u in out if u["using"] != "Not traded yet"),
-            "by_use": {k: sum(1 for u in out if u["using"] == k) for k in ("Equity", "F&O", "Both", "Not traded yet")},
+            "by_seg": {s: sum(1 for u in out if s in u["using_segs"]) for s in SEGS},
+            "by_use": {"Not traded yet": sum(1 for u in out if u["using"] == "Not traded yet"),
+                       "More than one": sum(1 for u in out if len(u["using_segs"]) > 1)},
             "total_pnl": tot, "live": live and angel.configured(),
             "as_of": now_ist().strftime("%d %b %Y %H:%M:%S")}
 
@@ -838,7 +900,7 @@ def access_list():
     out = []
     for email, u in _access_doc()["users"].items():
         out.append(dict({k: v for k, v in u.items() if k != "history"}, email=email,
-                        has_accounts=any(("paper:%s:%s" % (email, s)) in keys for s in ("EQ", "FO"))))
+                        has_accounts=any(("paper:%s:%s" % (email, s)) in keys for s in SEGS)))
     out.sort(key=lambda r: r.get("requested_iso") or "", reverse=True)        # newest first…
     out.sort(key=lambda r: r["status"] != "pending")                          # …with pending ones on top
     return out
@@ -901,23 +963,27 @@ def reset(email, seg, by):
 
 # ── option chain + strategies ───────────────────────────────────────────────
 
-def chain(und, expiry=None, n=12):
+def chain(und, expiry=None, n=12, seg="FO"):
+    seg = seg if seg in DERIV else "FO"
+    ex = EXCH[seg]
     und = und.upper()
-    exps = angel.expiries(und)
-    if not exps:
-        raise PaperError("No F&O contracts for %s." % und)
-    expiry = expiry if expiry in exps else exps[0]
-    cons = angel.chain_contracts(und, expiry)
+    exps = angel.expiries(und, exch=ex)
+    futs = angel.futures(und, exch=ex)
+    if not exps and not futs:
+        raise PaperError("No %s contracts for %s." % ("MCX" if seg == "MCX" else "F&O", und))
+    expiry = expiry if expiry in exps else (exps[0] if exps else None)
+    cons = angel.chain_contracts(und, expiry, exch=ex) if expiry else {}
     strikes = sorted(cons)
-    sq = spot_quote(und)
+    sq = spot_quote(und, seg, expiry)
     spot = sq["ltp"] if sq else None
-    if not strikes:
+    if exps and not strikes:
         raise PaperError("No strikes for %s %s." % (und, expiry))
-    atm = min(strikes, key=lambda k: abs(k - spot)) if spot else strikes[len(strikes) // 2]
-    i = strikes.index(atm)
+    atm = (min(strikes, key=lambda k: abs(k - spot)) if spot else strikes[len(strikes) // 2]) if strikes else None
+    i = strikes.index(atm) if strikes else 0
     pick = strikes[max(0, i - n): i + n + 1]
     toks = [cons[k][t][0] for k in pick for t in ("CE", "PE") if t in cons[k]]
-    q = fo_quotes(toks)
+    fut_list = futs[:3]
+    q = fo_quotes(toks + [c[0] for c in fut_list], seg)
     rows = []
     for k in pick:
         row = {"strike": k, "atm": k == atm}
@@ -929,14 +995,19 @@ def chain(und, expiry=None, n=12):
                           "chg_pct": qq.get("chg_pct"), "oi": qq.get("oi"), "bid": qq.get("bid"), "ask": qq.get("ask"),
                           "volume": qq.get("volume")}
         rows.append(row)
-    fut = angel.futures(und)
-    fq = fo_quotes([fut[0][0]]).get(fut[0][0]) if fut else None
-    lot = next((c[5] for k in pick for c in cons[k].values()), None)
-    return {"und": und, "expiry": expiry, "expiries": exps, "spot": spot, "spot_chg_pct": (sq or {}).get("chg_pct"),
-            "spot_from_future": bool((sq or {}).get("from_future")), "atm": atm, "lot": lot, "rows": rows,
+    fut = futs
+    fq = q.get(fut[0][0]) if fut else None
+    lot = next((c[5] for k in pick for c in cons[k].values()), None) or (fut[0][5] if fut else None)
+    return {"seg": seg, "und": und, "expiry": expiry, "expiries": exps, "spot": spot, "spot_chg_pct": (sq or {}).get("chg_pct"),
+            "spot_from_future": bool((sq or {}).get("from_future")), "spot_future": (sq or {}).get("future"),
+            "atm": atm, "lot": lot, "rows": rows,
             "future": {"token": fut[0][0], "tsym": fut[0][1], "expiry": fut[0][3], "lot": fut[0][5],
                        "ltp": (fq or {}).get("ltp"), "chg_pct": (fq or {}).get("chg_pct")} if fut else None,
-            "at": now_ist().strftime("%H:%M:%S"), "market_open": market_open()}
+            "futures": [{"token": c[0], "tsym": c[1], "expiry": c[3], "lot": c[5], "ltp": (q.get(c[0]) or {}).get("ltp"),
+                         "chg_pct": (q.get(c[0]) or {}).get("chg_pct"), "bid": (q.get(c[0]) or {}).get("bid"),
+                         "ask": (q.get(c[0]) or {}).get("ask"), "volume": (q.get(c[0]) or {}).get("volume"),
+                         "oi": (q.get(c[0]) or {}).get("oi")} for c in fut_list],
+            "at": now_ist().strftime("%H:%M:%S"), "market_open": market_open(seg=seg)}
 
 
 # Strategy library. Each leg: (strike offset in strikes from ATM as f(g, w), "CE"/"PE"/"FUT", BUY/SELL,
@@ -1009,17 +1080,24 @@ def strategy_list():
              "legs": len(v[4])} for k, v in STRATEGIES.items()]
 
 
-def build(und, expiry, template, lots=1, gap=2, width=2):
+def build(und, expiry, template, lots=1, gap=2, width=2, seg="FO"):
     """Legs for a strategy: gap = strikes from ATM for the OTM legs, width = distance between legs, in strikes."""
     if template not in STRATEGIES:
         raise PaperError("Unknown strategy.")
+    seg = seg if seg in DERIV else "FO"
+    ex = EXCH[seg]
     und = und.upper()
-    exps = angel.expiries(und)
+    exps = angel.expiries(und, exch=ex)
     if expiry not in exps:
         expiry = exps[0] if exps else expiry
-    cons = angel.chain_contracts(und, expiry)
+    needs_opts = any(l[1] != "FUT" for l in STRATEGIES[template][4])
+    if needs_opts and not exps:
+        raise PaperError("%s has no options listed; only futures can be traded." % und)
+    cons = angel.chain_contracts(und, expiry, exch=ex) if exps else {}
     strikes = sorted(cons)
-    sq = spot_quote(und)
+    sq = spot_quote(und, seg, expiry)
+    if not needs_opts and sq:
+        strikes = strikes or [sq["ltp"]]
     if not strikes or not sq:
         raise PaperError("No live price for %s right now." % und)
     i = strikes.index(min(strikes, key=lambda k: abs(k - sq["ltp"])))
@@ -1027,7 +1105,9 @@ def build(und, expiry, template, lots=1, gap=2, width=2):
     lots, gap, width = max(1, int(lots)), max(0, int(gap)), max(1, int(width))
     spec = STRATEGIES[template][4]
     later = [e for e in exps if e > expiry]
-    fut = angel.futures(und)
+    fut = angel.futures(und, exch=ex)
+    if seg == "MCX" and expiry and fut:
+        fut = [c for c in fut if c[3] >= expiry] or fut      # the option's underlying future
     legs = []
     for off, kind, side, ratio, ex in spec:
         if kind == "FUT":
@@ -1044,7 +1124,7 @@ def build(und, expiry, template, lots=1, gap=2, width=2):
                 if not later:
                     raise PaperError("This strategy needs the next expiry too, and none is listed after %s." % expiry)
                 want = strikes[i + off(gap, width)] if 0 <= i + off(gap, width) < len(strikes) else atm
-                nxt = angel.chain_contracts(und, later[0])
+                nxt = angel.chain_contracts(und, later[0], exch=ex)
                 if not nxt:
                     raise PaperError("No contracts listed for the next expiry.")
                 k = min(nxt, key=lambda x: abs(x - want))
@@ -1055,12 +1135,14 @@ def build(und, expiry, template, lots=1, gap=2, width=2):
     return legs
 
 
-def preview(legs, und=None):
+def preview(legs, und=None, seg="FO"):
     """Live prices, net premium, broker margin for the basket on its own, and the payoff at expiry."""
-    rl = _resolve_legs(legs)
-    q = fo_quotes([l["c"][0] for l in rl])
+    seg = seg if seg in DERIV else "FO"
+    rl = _resolve_legs(legs, seg)
+    q = fo_quotes([l["c"][0] for l in rl], seg)
     und = und or rl[0]["und"]
-    sq = spot_quote(und)
+    opt_exps = sorted(l["c"][3] for l in rl if l["c"][2] != "FUT")
+    sq = spot_quote(und, seg, opt_exps[0] if opt_exps else None)
     spot = sq["ltp"] if sq else None
     out, net = [], 0.0
     pos = []
@@ -1072,12 +1154,12 @@ def preview(legs, und=None):
         out.append({"token": c[0], "tsym": c[1], "kind": c[2], "strike": c[4], "expiry": c[3], "side": l["side"],
                     "lots": l["lots"], "lot": c[5], "qty": l["qty"], "price": round(px, 2),
                     "ltp": (q.get(c[0]) or {}).get("ltp")})
-        p = _fo_pos(c, l["und"])
+        p = _fo_pos(c, l["und"], seg)
         p["qty"], p["avg"] = sign * l["qty"], px
         pos.append(p)
     m, src = margin_required(pos, {und: spot} if spot else {}, {c["token"]: c["price"] for c in out})
-    entry = _sum_bd([charge_breakdown("FO", "NRML", o["side"], o["qty"], o["price"], o["kind"]) for o in out])
-    exit_ = _sum_bd([charge_breakdown("FO", "NRML", "SELL" if o["side"] == "BUY" else "BUY", o["qty"], o["price"], o["kind"]) for o in out])
+    entry = _sum_bd([charge_breakdown(seg, "NRML", o["side"], o["qty"], o["price"], o["kind"]) for o in out])
+    exit_ = _sum_bd([charge_breakdown(seg, "NRML", "SELL" if o["side"] == "BUY" else "BUY", o["qty"], o["price"], o["kind"]) for o in out])
     ch = entry["total"]
     return {"legs": out, "spot": spot, "net_premium": round(net, 2), "margin": m, "margin_src": src,
             "charges": round(ch, 2), "charges_detail": entry, "charges_exit": exit_["total"],
@@ -1180,12 +1262,17 @@ def _bg_loop():
     while True:
         try:
             n = now_ist()
-            if is_trading_day(n.date()) and dt.time(15, 20) <= n.time() <= dt.time(16, 30):
+            nse_window = is_trading_day(n.date()) and dt.time(15, 20) <= n.time() <= dt.time(16, 30)
+            mcx_window = n.weekday() < 5 and mcx_close(n.date()) <= n.time() <= dt.time(23, 59, 59) \
+                or dt.time(6, 0) <= n.time() <= dt.time(6, 10)           # catch-up for anything missed overnight
+            if nse_window or mcx_window:
                 for k in _db().paper_keys("paper:"):
                     parts = k.split(":")
                     if len(parts) != 3:
                         continue
                     _, email, seg = parts
+                    if (seg == "MCX" and not mcx_window) or (seg != "MCX" and not nse_window):
+                        continue
                     if seg == "EQ" and n.time() > dt.time(15, 45):
                         continue
                     with _lock(k):

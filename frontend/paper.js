@@ -1,13 +1,25 @@
 /*
  * Paper Trading page (#paper). Practice accounts with fake money and live prices:
  *   Stocks ₹5 lakh (Delivery / Intraday incl. short selling), F&O ₹10 lakh (options and
- *   futures, strategy builder, live option chain). Admins approve fresh-start requests.
+ *   futures, strategy builder, live option chain), Commodities ₹10 lakh (MCX futures and
+ *   options: gold, silver, crude oil, natural gas, base metals). Admins approve fresh starts.
  * Server: /api/paper/* (backend/paper.py, prices from Angel One SmartAPI). No real orders.
  */
 const Paper = {
     tab: 'EQ', timers: [], acct: {}, status: null, eqSym: '', eqQuote: null, product: 'CNC',
     und: 'NIFTY', expiry: null, nStrikes: 10, chain: null, basket: [], preview: null, unds: null,
     tpl: { template: 'iron_condor', lots: 1, gap: 3, width: 2 },
+    // F&O and Commodity tabs share the contract screen; each keeps its own picks.
+    DKEYS: ['und', 'expiry', 'nStrikes', 'chain', 'basket', 'preview', 'unds', 'strategyName', 'tpl'],
+    _dstate: { FO: { und: 'NIFTY', expiry: null, nStrikes: 10, chain: null, basket: [], preview: null, unds: null, strategyName: null, tpl: { template: 'iron_condor', lots: 1, gap: 3, width: 2 } },
+               MCX: { und: 'CRUDEOIL', expiry: null, nStrikes: 6, chain: null, basket: [], preview: null, unds: null, strategyName: null, tpl: { template: 'long_futures', lots: 1, gap: 2, width: 1 } } },
+    switchTab(t) {
+        if (this.tab === 'FO' || this.tab === 'MCX') { const st = {}; this.DKEYS.forEach(k => { st[k] = this[k]; }); this._dstate[this.tab] = st; }
+        this.tab = t;
+        const st = this._dstate[t]; if (st) this.DKEYS.forEach(k => { this[k] = st[k]; });
+    },
+    get isMcx() { return this.tab === 'MCX'; },
+    MCX_GROUPS: [['Energy', ['CRUDEOIL', 'CRUDEOILM', 'NATURALGAS', 'NATGASMINI']], ['Bullion', ['GOLD', 'GOLDM', 'GOLDGUINEA', 'GOLDPETAL', 'GOLDTEN', 'SILVER', 'SILVERM', 'SILVERMIC']], ['Base metals', ['COPPER', 'ZINC', 'ZINCMINI', 'ALUMINIUM', 'ALUMINI', 'LEAD', 'LEADMINI', 'NICKEL']]],
 
     // ── helpers ──
     e(t) { return String(t == null ? '' : t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); },
@@ -26,12 +38,13 @@ const Paper = {
         return d;
     },
     // Angel One's rate card, same numbers as the server (backend/paper.py RATES) — used for the order-pad estimate.
-    RATES: { CNC: [0.001, 0.001, 0.000030699, 0.00015], MIS: [0, 0.00025, 0.000030699, 0.00003], FUT: [0, 0.0005, 0.000018299, 0.00002], OPT: [0, 0.0015, 0.000355299, 0.00003] },
+    RATES: { CNC: [0.001, 0.001, 0.000030699, 0.00015], MIS: [0, 0.00025, 0.000030699, 0.00003], FUT: [0, 0.0005, 0.000018299, 0.00002], OPT: [0, 0.0015, 0.000355299, 0.00003],
+             MCXFUT: [0, 0.0001, 0.000021, 0.00002], MCXOPT: [0, 0.0005, 0.000418, 0.00003] },
     chargeParts(seg, product, side, qty, px, kind, dp) {
         const t = Math.abs(qty) * px, buy = side === 'BUY';
-        const r = this.RATES[seg === 'EQ' ? (product === 'CNC' ? 'CNC' : 'MIS') : (kind === 'FUT' ? 'FUT' : 'OPT')];
+        const r = this.RATES[seg === 'EQ' ? (product === 'CNC' ? 'CNC' : 'MIS') : (seg === 'MCX' ? 'MCX' : '') + (kind === 'FUT' ? 'FUT' : 'OPT')];
         const b = { brokerage: seg === 'EQ' ? Math.max(5, Math.min(20, 0.001 * t)) : 20, stt: (buy ? r[0] : r[1]) * t, exchange: r[2] * t,
-                    sebi: 0.000001 * t, ipft: 0.000000001 * t, stamp: buy ? r[3] * t : 0, dp: (dp && seg === 'EQ' && product === 'CNC' && !buy) ? 20 : 0 };
+                    sebi: 0.000001 * t, ipft: seg === 'MCX' ? 0 : 0.000000001 * t, stamp: buy ? r[3] * t : 0, dp: (dp && seg === 'EQ' && product === 'CNC' && !buy) ? 20 : 0 };
         b.gst = 0.18 * (b.brokerage + b.exchange + b.sebi + b.ipft + b.dp);
         b.total = b.brokerage + b.stt + b.exchange + b.sebi + b.ipft + b.stamp + b.gst + b.dp;
         return b;
@@ -39,7 +52,7 @@ const Paper = {
     charges(seg, product, side, qty, px, kind, dp) { return this.chargeParts(seg, product, side, qty, px, kind, dp).total; },
     bdLine(b) {
         if (!b) return '';
-        const L = [['brokerage', 'brokerage'], ['stt', 'STT'], ['exchange', 'exchange'], ['stamp', 'stamp duty'], ['gst', 'GST'], ['dp', 'DP'], ['sebi', 'SEBI']];
+        const L = [['brokerage', 'brokerage'], ['stt', this.isMcx ? 'CTT' : 'STT'], ['exchange', 'exchange'], ['stamp', 'stamp duty'], ['gst', 'GST'], ['dp', 'DP'], ['sebi', 'SEBI']];
         const ex = (b.exchange || 0) + (b.ipft || 0);
         return L.map(([k, n]) => { const v = k === 'exchange' ? ex : (b[k] || 0); return v >= 0.005 ? n + ' ' + this.rs(v) : ''; }).filter(Boolean).join(' · ');
     },
@@ -55,6 +68,12 @@ const Paper = {
             ['SEBI fee', '₹10 per crore', '₹10 per crore'],
             ['DP charge', '₹20 + GST per stock per day you sell', 'None'],
             ['GST', '18% on brokerage + exchange + SEBI (+ DP)', '18% on brokerage + exchange + SEBI']]
+          : seg === 'MCX' ? [['Brokerage', '₹20 per executed order (each leg)', '₹20 per executed order (each leg)'],
+            ['CTT (commodity transaction tax)', '0.01% on sell', '0.05% of premium on sell'],
+            ['Exchange (MCX)', '0.0021% buy and sell', '0.0418% of premium, buy and sell'],
+            ['Stamp duty', '0.002% on buy', '0.003% of premium on buy'],
+            ['SEBI fee', '₹10 per crore', '₹10 per crore'],
+            ['GST', '18% on brokerage + exchange + SEBI', '18% on brokerage + exchange + SEBI']]
           : [['Brokerage', '₹20 per executed order (each leg)', '₹20 per executed order (each leg)'],
             ['STT', '0.05% on sell', '0.15% of premium on sell; 0.15% of value if a bought option expires in the money'],
             ['Exchange (NSE)', '0.0018299% buy and sell', '0.0355299% of premium, buy and sell'],
@@ -64,7 +83,7 @@ const Paper = {
         return '<details class="card" style="margin-bottom:12px"><summary style="cursor:pointer;font-weight:800;color:var(--text-primary);font-size:13.5px">🧮 How charges are calculated (Angel One rate card)</summary>'
             + '<div style="overflow-x:auto;margin-top:8px"><table style="width:100%;border-collapse:collapse;font-size:12.5px;min-width:480px"><thead><tr><th style="' + th + '"></th><th style="' + th + '">' + cols[0] + '</th><th style="' + th + '">' + cols[1] + '</th></tr></thead><tbody>'
             + rows.map(r => '<tr><td style="' + td + ';font-weight:700;white-space:nowrap">' + r[0] + '</td><td style="' + td + '">' + r[1] + '</td><td style="' + td + '">' + r[2] + '</td></tr>').join('')
-            + '</tbody></table></div><div style="font-size:11.5px;color:var(--text-secondary);margin-top:6px;line-height:1.6">From angelone.in/exchange-transaction-charges (2026 STT rates). Every fill is charged this way and itemised in your order history. Angel\'s first-30-days free brokerage for new accounts isn\'t applied.</div></details>';
+            + '</tbody></table></div><div style="font-size:11.5px;color:var(--text-secondary);margin-top:6px;line-height:1.6">' + (seg === 'MCX' ? 'Non-agri commodities on MCX: Angel One rate card and MCX transaction charges.' : 'From angelone.in/exchange-transaction-charges (2026 STT rates).') + ' Every fill is charged this way and itemised in your order history. Angel\'s first-30-days free brokerage for new accounts isn\'t applied.</div></details>';
     },
     every(ms, fn) { const id = setInterval(() => { if (!document.getElementById('pt-root')) { this.stop(); return; } if (!document.hidden) fn(); }, ms); this.timers.push(id); },
     stop() { this.timers.forEach(clearInterval); this.timers = []; },
@@ -77,20 +96,20 @@ const Paper = {
     // ── page ──
     render(container, startTab) {
         this.stop();
-        if (startTab) this.tab = startTab;
+        if (startTab && startTab !== this.tab) this.switchTab(startTab);
         container.innerHTML = `
             <div id="pt-root">
             <div style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:flex-end;gap:10px;flex-wrap:wrap">
                 <div>
                     <h2 style="font-size:22px;font-weight:800;color:var(--text-primary);margin-bottom:4px">📝 Paper Trading</h2>
-                    <p style="font-size:13px;color:var(--text-secondary);line-height:1.6;max-width:820px">Practise with fake money and real market prices. Stocks start with <b>₹5 lakh</b>, F&O with <b>₹10 lakh</b>. Nothing is sent to any broker.</p>
+                    <p style="font-size:13px;color:var(--text-secondary);line-height:1.6;max-width:820px">Practise with fake money and real market prices. Stocks start with <b>₹5 lakh</b>, F&O with <b>₹10 lakh</b>, commodities (MCX) with <b>₹10 lakh</b>. Nothing is sent to any broker.</p>
                 </div>
                 <div id="pt-chips" style="display:flex;gap:6px;flex-wrap:wrap"></div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px" id="pt-tabs"></div>
             <div id="pt-toast"></div>
             <div id="pt-body"><div style="text-align:center;padding:40px"><span class="spinner"></span></div></div>
-            <div style="margin-top:18px;font-size:11.5px;line-height:1.7;color:var(--text-secondary);text-align:center">Practice only: fake money, no real orders. Fills use the live best bid/ask; charges follow Angel One's rate card (brokerage, 2026 STT, exchange, SEBI, stamp duty, GST and DP charges). F&O margin comes from Angel One's margin calculator for your whole position. Not investment advice.</div>
+            <div style="margin-top:18px;font-size:11.5px;line-height:1.7;color:var(--text-secondary);text-align:center">Practice only: fake money, no real orders. Fills use the live best bid/ask; charges follow Angel One's rate card (brokerage, 2026 STT, exchange, SEBI, stamp duty, GST and DP charges). F&O and commodity margin comes from Angel One's margin calculator for your whole position. Not investment advice.</div>
             </div>`;
         this.loadStatus();
         this.checkAccess();
@@ -117,7 +136,7 @@ const Paper = {
             + '<div style="font-size:18px;font-weight:800;color:var(--text-primary);margin-bottom:6px">' + (a.status === 'pending' ? 'Request sent' : 'Request access to Paper Trading') + '</div>'
             + '<p style="font-size:13.5px;color:var(--text-secondary);line-height:1.7;margin:0 0 14px">' + msg + '</p>'
             + '<div style="font-size:12.5px;color:var(--text-secondary);line-height:1.7;text-align:left;background:rgba(15,23,42,0.03);border-radius:10px;padding:10px 14px;margin-bottom:14px">'
-            + '<b style="color:var(--text-primary)">What you get:</b> a ₹5 lakh practice account for stocks (delivery and intraday, including short selling) and a ₹10 lakh account for F&O (live option chain, 49 strategies, broker-style margin). Fake money, real live prices, Angel One charges. Nothing is sent to any broker.</div>'
+            + '<b style="color:var(--text-primary)">What you get:</b> a ₹5 lakh practice account for stocks (delivery and intraday, including short selling) a ₹10 lakh account for F&O (live option chain, 49 strategies, broker-style margin) and a ₹10 lakh account for commodities on MCX (gold, silver, crude oil, natural gas, metals). Fake money, real live prices, Angel One charges. Nothing is sent to any broker.</div>'
             + (canAsk ? '<textarea id="pt-note" rows="2" maxlength="300" placeholder="Optional: a line about why you want to practise (e.g. learning options)" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--border-color);border-radius:8px;font:inherit;font-size:13px;background:var(--bg-card);color:var(--text-primary);margin-bottom:10px"></textarea>'
                      + '<button id="pt-ask" class="btn" style="padding:10px 22px;font-size:14px;font-weight:800">Request access</button>' : '')
             + '</div>';
@@ -132,17 +151,23 @@ const Paper = {
     async loadStatus() {
         try { this.status = await this.call('status'); } catch (e) { this.status = null; }
         const c = document.getElementById('pt-chips'); if (!c) return;
+        this.paintChips();
+    },
+    paintChips() {
+        const c = document.getElementById('pt-chips'); if (!c) return;
         const s = this.status || {};
         const chip = (txt, on) => '<span style="font-size:11.5px;font-weight:700;padding:4px 10px;border-radius:12px;background:' + (on ? 'rgba(22,163,74,0.10);color:var(--green)' : 'rgba(220,38,38,0.08);color:var(--red)') + '">' + txt + '</span>';
-        c.innerHTML = chip(s.live ? '● Live prices (Angel One)' : '● Live prices not connected', !!s.live) + chip(s.market_open ? 'Market open' : 'Market closed', !!s.market_open);
+        c.innerHTML = chip(s.live ? '● Live prices (Angel One)' : '● Live prices not connected', !!s.live)
+            + (this.isMcx ? chip(s.mcx_open ? 'MCX open till ' + this.e(s.mcx_close || '') : 'MCX closed', !!s.mcx_open)
+                          : chip(s.market_open ? 'Market open' : 'Market closed', !!s.market_open));
     },
 
     paintTabs() {
         const el = document.getElementById('pt-tabs'); if (!el) return;
-        const tabs = [['EQ', '📈 Stocks · ₹5 L'], ['FO', '🧮 F&O · ₹10 L']];
+        const tabs = [['EQ', '📈 Stocks · ₹5 L'], ['FO', '🧮 F&O · ₹10 L'], ['MCX', '🛢️ Commodity · ₹10 L']];
         if (this.isAdmin() || this.access === 'admin') tabs.push(['ADMIN', '🛡️ Requests' + (this._pending ? ' (' + this._pending + ')' : '')]);
         el.innerHTML = tabs.map(([k, t]) => '<button data-t="' + k + '" style="padding:9px 16px;border-radius:18px;font-size:13px;font-weight:700;cursor:pointer;border:1px solid var(--border-color);background:' + (this.tab === k ? 'var(--text-accent);color:#fff' : 'var(--bg-card);color:var(--text-secondary)') + '">' + t + '</button>').join('');
-        el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { this.tab = b.dataset.t; this.paintTabs(); this.show(); }));
+        el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { if (b.dataset.t === this.tab) return; this.switchTab(b.dataset.t); this.paintTabs(); this.show(); this.paintChips(); }));
         if (this.isAdmin() && this._pending === undefined) this.call('admin/requests').then(d => { this._pending = d.pending; if (d.pending) this.paintTabs(); }).catch(() => {});
     },
 
@@ -299,8 +324,8 @@ const Paper = {
         const sel = 'padding:8px 10px;border:1px solid var(--border-color);border-radius:8px;font-size:13px;background:var(--bg-card);color:var(--text-primary)';
         return `<div class="card" style="margin-bottom:12px;padding:12px 14px">
                 <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
-                    <label style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px">Underlying <select id="pt-und" style="${sel};min-width:140px"><option>${this.e(this.und)}</option></select></label>
-                    <label style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px">Expiry <select id="pt-exp" style="${sel};min-width:130px"></select></label>
+                    <label style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px">${this.isMcx ? 'Commodity' : 'Underlying'} <select id="pt-und" style="${sel};min-width:140px"><option>${this.e(this.und)}</option></select></label>
+                    <label style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px">${this.isMcx ? 'Option expiry' : 'Expiry'} <select id="pt-exp" style="${sel};min-width:130px"></select></label>
                     <label style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px">Strikes <select id="pt-n" style="${sel}">${[6, 10, 15, 20].map(k => '<option value="' + k + '"' + (k === this.nStrikes ? ' selected' : '') + '>±' + k + '</option>').join('')}</select></label>
                     <div id="pt-spot" style="flex:1;min-width:220px;font-size:13px;color:var(--text-secondary)"></div>
                 </div>
@@ -315,6 +340,7 @@ const Paper = {
                 </div>
             </div>
             <div id="pt-basket"></div>
+            ${this.isMcx ? '<div id="pt-futs" class="card" style="padding:0;margin-bottom:12px;overflow:hidden"></div>' : ''}
             <div id="pt-chain" class="card" style="padding:0;margin-bottom:12px;overflow:hidden"><div style="text-align:center;padding:30px"><span class="spinner"></span></div></div>`;
     },
 
@@ -329,12 +355,23 @@ const Paper = {
         this.loadStrategies();
         this.paintBasket();
         try {
-            if (!this.unds) this.unds = (await this.call('underlyings')).items;
-            const idx = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY'];
-            und.innerHTML = '<optgroup label="Indices">' + this.unds.filter(u => idx.includes(u)).map(u => '<option' + (u === this.und ? ' selected' : '') + '>' + u + '</option>').join('') + '</optgroup>'
-                + '<optgroup label="Stocks">' + this.unds.filter(u => !idx.includes(u)).map(u => '<option' + (u === this.und ? ' selected' : '') + '>' + this.e(u) + '</option>').join('') + '</optgroup>';
+            const seg = this.tab;
+            if (!this.unds) this.unds = (await this.call('underlyings?seg=' + seg)).items;
+            if (this.tab !== seg) return;
+            const opt = u => '<option' + (u === this.und ? ' selected' : '') + '>' + this.e(u) + '</option>';
+            if (this.isMcx) {
+                if (this.unds.length && !this.unds.includes(this.und)) this.und = this.unds.includes('CRUDEOIL') ? 'CRUDEOIL' : this.unds[0];
+                const known = [].concat(...this.MCX_GROUPS.map(g => g[1]));
+                und.innerHTML = this.MCX_GROUPS.map(([g, names]) => { const have = this.unds.filter(u => names.includes(u)); return have.length ? '<optgroup label="' + g + '">' + have.map(opt).join('') + '</optgroup>' : ''; }).join('')
+                    + (this.unds.some(u => !known.includes(u)) ? '<optgroup label="Other">' + this.unds.filter(u => !known.includes(u)).map(opt).join('') + '</optgroup>' : '');
+                if (!this.unds.length) throw new Error('No MCX contracts in Angel One\'s instrument list right now.');
+            } else {
+                const idx = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY'];
+                und.innerHTML = '<optgroup label="Indices">' + this.unds.filter(u => idx.includes(u)).map(opt).join('') + '</optgroup>'
+                    + '<optgroup label="Stocks">' + this.unds.filter(u => !idx.includes(u)).map(opt).join('') + '</optgroup>';
+            }
         } catch (e) {
-            document.getElementById('pt-chain').innerHTML = '<div style="padding:24px;text-align:center;color:var(--text-secondary)">' + this.e(e.message) + (e.status === 503 ? '<div style="margin-top:6px;font-size:12px">F&O needs live prices from Angel One. Ask the admin to connect it.</div>' : '') + '</div>';
+            document.getElementById('pt-chain').innerHTML = '<div style="padding:24px;text-align:center;color:var(--text-secondary)">' + this.e(e.message) + (e.status === 503 ? '<div style="margin-top:6px;font-size:12px">' + (this.isMcx ? 'Commodities' : 'F&O') + ' need live prices from Angel One. Ask the admin to connect it.</div>' : '') + '</div>';
             return;
         }
         this.loadChain();
@@ -346,10 +383,13 @@ const Paper = {
         if (!quiet) box.innerHTML = '<div style="text-align:center;padding:30px"><span class="spinner"></span></div>';
         if (this._chainBusy) return; this._chainBusy = true;
         try {
-            const d = await this.call('chain?und=' + encodeURIComponent(this.und) + (this.expiry ? '&expiry=' + this.expiry : '') + '&n=' + this.nStrikes);
+            const seg = this.tab;
+            const d = await this.call('chain?seg=' + seg + '&und=' + encodeURIComponent(this.und) + (this.expiry ? '&expiry=' + this.expiry : '') + '&n=' + this.nStrikes);
+            if (this.tab !== seg || d.und !== this.und) return;
             this.chain = d; this.expiry = d.expiry;
             const exp = document.getElementById('pt-exp');
-            if (exp && exp.options.length !== d.expiries.length) exp.innerHTML = d.expiries.map(x => '<option value="' + x + '"' + (x === d.expiry ? ' selected' : '') + '>' + this.dlab(x) + '</option>').join('');
+            if (exp && (exp.options.length !== d.expiries.length || (d.expiries.length && exp.value !== d.expiry)))
+                exp.innerHTML = d.expiries.length ? d.expiries.map(x => '<option value="' + x + '"' + (x === d.expiry ? ' selected' : '') + '>' + this.dlab(x) + '</option>').join('') : '<option value="">no options</option>';
             this.paintChain();
         } catch (e) {
             if (!quiet) box.innerHTML = '<div style="padding:24px;text-align:center;color:var(--text-secondary)">' + this.e(e.message) + '</div>';
@@ -360,6 +400,11 @@ const Paper = {
     paintChain() {
         const d = this.chain, box = document.getElementById('pt-chain'); if (!d || !box) return;
         const sp = document.getElementById('pt-spot');
+        if (this.isMcx) return this.paintMcx(d, box, sp);
+        this._paintOptChain(d, box, sp);
+    },
+
+    _paintOptChain(d, box, sp) {
         if (sp) sp.innerHTML = '<b style="font-size:16px;color:var(--text-primary)">' + this.e(d.und) + ' ' + this.n(d.spot) + '</b> ' + this.pct(d.spot_chg_pct)
             + (d.spot_from_future ? ' <span style="font-size:11px">(from the future)</span>' : '') + ' · lot ' + this.n(d.lot, 0)
             + (d.future ? ' · Fut ' + this.dlab(d.future.expiry) + ' ' + this.n(d.future.ltp) + ' <button class="pt-fut" data-s="BUY" style="font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--green);color:var(--green);background:none;cursor:pointer;font-weight:700">B</button> <button class="pt-fut" data-s="SELL" style="font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--red);color:var(--red);background:none;cursor:pointer;font-weight:700">S</button>' : '')
@@ -392,6 +437,44 @@ const Paper = {
         d.rows.forEach(r => ['CE', 'PE'].forEach(t => { if (r[t]) look[r[t].token] = Object.assign({ kind: t, strike: r.strike }, r[t]); }));
         box.querySelectorAll('.pt-add').forEach(b => b.addEventListener('click', () => this.addLeg(look[b.dataset.t], b.dataset.s)));
         if (this.basket.length) this.paintBasket();
+    },
+
+    // Commodities: a futures table (every listed month) + the option chain on the underlying future.
+    paintMcx(d, box, sp) {
+        const near = (d.futures || [])[0];
+        if (sp) sp.innerHTML = '<b style="font-size:16px;color:var(--text-primary)">' + this.e(d.und) + ' ' + this.n(near ? near.ltp : d.spot) + '</b> ' + this.pct(near ? near.chg_pct : d.spot_chg_pct)
+            + ' <span style="font-size:11px">(' + this.e(near ? near.tsym : 'future') + ')</span> · 1 lot = ' + this.n(d.lot, 0) + ' units'
+            + ' · <span style="font-size:11px">' + (d.market_open ? 'live, ' : 'MCX closed, ') + 'updated ' + this.e(d.at) + '</span>';
+        const fb = document.getElementById('pt-futs');
+        const th = 'padding:7px 8px;font-size:10.5px;color:var(--text-secondary);text-transform:uppercase;white-space:nowrap;text-align:right';
+        const td = 'padding:7px 8px;border-top:1px solid rgba(15,23,42,0.05);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums';
+        const look = {};
+        if (fb) {
+            let h = '<div style="padding:12px 14px 4px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><div class="section-title" style="margin:0">Futures · ' + this.e(d.und) + '</div><span style="font-size:11.5px;color:var(--text-secondary)">B = buy, S = sell: adds the contract to your basket</span></div>'
+                + '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px;min-width:560px"><thead><tr><th style="' + th + ';text-align:left">Contract</th><th style="' + th + '">LTP</th><th style="' + th + '">Chg%</th><th style="' + th + '">Bid / Ask</th><th style="' + th + '">Lot</th><th style="' + th + '">Value of 1 lot</th><th style="' + th + '"></th></tr></thead><tbody>';
+            (d.futures || []).forEach(f => {
+                look[f.token] = { token: f.token, tsym: f.tsym, kind: 'FUT', strike: null, lot: f.lot, ltp: f.ltp };
+                h += '<tr><td style="' + td + ';text-align:left;font-weight:700">' + this.e(f.tsym) + '<div style="font-size:10.5px;color:var(--text-secondary);font-weight:500">expires ' + this.dlab(f.expiry) + '</div></td>'
+                   + '<td style="' + td + ';font-weight:800">' + this.n(f.ltp) + '</td><td style="' + td + '">' + this.pct(f.chg_pct) + '</td>'
+                   + '<td style="' + td + ';color:var(--text-secondary)">' + this.n(f.bid) + ' / ' + this.n(f.ask) + '</td><td style="' + td + '">' + this.n(f.lot, 0) + '</td>'
+                   + '<td style="' + td + '">' + (f.ltp ? this.rs(f.ltp * f.lot, 0) : '—') + '</td>'
+                   + '<td style="' + td + '"><button class="pt-addf" data-t="' + f.token + '" data-s="BUY" style="font-size:11px;padding:3px 10px;border-radius:6px;border:1px solid var(--green);color:var(--green);background:none;cursor:pointer;font-weight:800">B</button> '
+                   + '<button class="pt-addf" data-t="' + f.token + '" data-s="SELL" style="font-size:11px;padding:3px 10px;border-radius:6px;border:1px solid var(--red);color:var(--red);background:none;cursor:pointer;font-weight:800">S</button></td></tr>';
+            });
+            if (!(d.futures || []).length) h += '<tr><td colspan="7" style="' + td + ';text-align:center;color:var(--text-secondary)">No futures listed.</td></tr>';
+            fb.innerHTML = h + '</tbody></table></div>';
+            fb.querySelectorAll('.pt-addf').forEach(b => b.addEventListener('click', () => this.addLeg(look[b.dataset.t], b.dataset.s)));
+        }
+        if (!d.rows.length) {
+            box.innerHTML = '<div style="padding:18px;text-align:center;color:var(--text-secondary);font-size:13px">' + this.e(d.und) + ' has no options listed on MCX — trade its futures above.</div>';
+            if (this.basket.length) this.paintBasket();
+            return;
+        }
+        this._paintOptChain(d, box);          // same option-chain table; the underlying future plays "spot"
+        const note = document.createElement('div');
+        note.style.cssText = 'font-size:11px;color:var(--text-secondary);padding:0 12px 8px';
+        note.textContent = 'Options on ' + (d.spot_future || 'the future') + ' (' + this.n(d.spot) + '). MCX options are on the commodity future, not a spot price.';
+        box.appendChild(note);
     },
 
     addLeg(c, side) {
@@ -428,7 +511,7 @@ const Paper = {
 
     async buildStrategy() {
         try {
-            const d = await this.call('strategy', { body: Object.assign({ und: this.und, expiry: this.expiry }, this.tpl) });
+            const d = await this.call('strategy', { body: Object.assign({ seg: this.tab, und: this.und, expiry: this.expiry }, this.tpl) });
             this.basket = d.legs.map(l => ({ token: l.token, tsym: l.tsym, kind: l.kind, strike: l.strike, lot: l.lot, side: l.side, lots: l.lots, ltp: l.ltp }));
             this.preview = d; this.strategyName = d.name; this.paintBasket();
             const b = document.getElementById('pt-basket'); if (b) b.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -438,7 +521,7 @@ const Paper = {
     async runPreview() {
         if (!this.basket.length) { this.preview = null; this.paintBasket(); return; }
         const legs = this.basket.map(l => ({ token: l.token, side: l.side, lots: l.lots }));
-        try { const d = await this.call('strategy', { body: { legs, und: this.und } }); this.preview = d; this.paintBasket(); }
+        try { const d = await this.call('strategy', { body: { seg: this.tab, legs, und: this.und } }); this.preview = d; this.paintBasket(); }
         catch (e) { this.preview = { error: e.message }; this.paintBasket(); }
     },
 
@@ -460,7 +543,7 @@ const Paper = {
         h += '</tbody></table></div>';
         if (pv && pv.error) h += '<div style="color:var(--red);font-size:12.5px;margin-top:8px">' + this.e(pv.error) + '</div>';
         else if (pv && pv.payoff) {
-            const po = pv.payoff, av = (this.acct.FO || {}).available;
+            const po = pv.payoff, av = (this.acct[this.tab] || {}).available;
             const box = (l, v, s) => '<div style="min-width:120px"><div style="font-size:10px;color:var(--text-secondary);text-transform:uppercase">' + l + '</div><div style="font-weight:800;font-size:14px">' + v + '</div>' + (s ? '<div style="font-size:10.5px;color:var(--text-secondary)">' + s + '</div>' : '') + '</div>';
             h += '<div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.03)">'
                + box(pv.net_premium >= 0 ? 'Premium received' : 'Premium paid', this.rs(Math.abs(pv.net_premium)))
@@ -497,7 +580,7 @@ const Paper = {
             + '<path d="' + area + '" fill="rgba(22,163,74,0.18)" clip-path="url(#pt-up)"/><path d="' + area + '" fill="rgba(220,38,38,0.16)" clip-path="url(#pt-dn)"/>'
             + '<line x1="' + m.l + '" x2="' + (W - m.r) + '" y1="' + zero + '" y2="' + zero + '" stroke="#94a3b8"/>'
             + '<path d="' + path + '" fill="none" stroke="var(--text-accent)" stroke-width="2"/>'
-            + (spot ? '<line x1="' + X(spot) + '" x2="' + X(spot) + '" y1="' + m.t + '" y2="' + (H - m.b) + '" stroke="#64748b" stroke-dasharray="3 3"/><text x="' + X(spot) + '" y="' + (H - 5) + '" font-size="10" fill="#64748b" text-anchor="middle">spot ' + Math.round(spot) + '</text>' : '')
+            + (spot ? '<line x1="' + X(spot) + '" x2="' + X(spot) + '" y1="' + m.t + '" y2="' + (H - m.b) + '" stroke="#64748b" stroke-dasharray="3 3"/><text x="' + X(spot) + '" y="' + (H - 5) + '" font-size="10" fill="#64748b" text-anchor="middle">' + (this.isMcx ? 'now ' : 'spot ') + Math.round(spot) + '</text>' : '')
             + '<text x="' + (m.l - 4) + '" y="' + (Y(y1) + 10) + '" font-size="10" fill="#16a34a" text-anchor="end">' + lab(y1) + '</text><text x="' + (m.l - 4) + '" y="' + Y(y0) + '" font-size="10" fill="#dc2626" text-anchor="end">' + lab(y0) + '</text>'
             + '<text x="' + m.l + '" y="' + (H - 5) + '" font-size="10" fill="#64748b">' + Math.round(x0) + '</text><text x="' + (W - m.r) + '" y="' + (H - 5) + '" font-size="10" fill="#64748b" text-anchor="end">' + Math.round(x1) + '</text></svg>'
             + '<div style="font-size:11px;color:var(--text-secondary)">Profit or loss at ' + (po.calendar ? 'the nearer expiry (' + this.e(po.at_date) + '), with the later leg valued at its current implied volatility,' : 'expiry') + ' for each closing price of ' + this.e(this.und) + ' (before charges).</div>';
@@ -508,11 +591,12 @@ const Paper = {
         const legs = this.basket.map(l => ({ token: l.token, side: l.side, lots: l.lots }));
         const btn = document.getElementById('pt-place'); if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Placing…'; }
         try {
-            const d = await this.call('order', { body: { seg: 'FO', legs, strategy: this.strategyName || (legs.length > 1 ? 'Custom basket' : null) } });
+            const seg = this.tab;
+            const d = await this.call('order', { body: { seg, legs, strategy: this.strategyName || (legs.length > 1 ? 'Custom basket' : null) } });
             const o = d.order;
             this.toast('Filled ' + o.legs.length + ' leg' + (o.legs.length > 1 ? 's' : '') + ': ' + o.legs.map(l => l.side + ' ' + l.lots + '× ' + l.tsym + ' @ ' + this.n(l.price)).join(', ') + ' · charges ' + this.rs(o.charges) + ' · margin now ' + this.rs(o.margin_after));
             this.basket = []; this.preview = null; this.strategyName = null; this.paintBasket();
-            this.acct.FO = d.account; this.paintSummary(); this.paintPositions(); this.paintOrders();
+            this.acct[seg] = d.account; this.paintSummary(); this.paintPositions(); this.paintOrders();
         } catch (e) { this.toast(e.message, true); if (btn) { btn.disabled = false; btn.innerHTML = 'Place basket'; } }
     },
 
@@ -520,10 +604,10 @@ const Paper = {
     paintPositions() {
         const d = this.acct[this.tab], el = document.getElementById('pt-pos'); if (!d || !el) return;
         const eq = this.tab === 'EQ';
-        if (!d.positions.length) { el.innerHTML = '<div class="card" style="margin-bottom:12px;text-align:center;color:var(--text-secondary);font-size:13px;padding:22px">No open positions yet.' + (eq ? ' Type a symbol above, e.g. HINDZINC, and press BUY.' : ' Pick B or S in the option chain, or build a strategy.') + '</div>'; return; }
+        if (!d.positions.length) { el.innerHTML = '<div class="card" style="margin-bottom:12px;text-align:center;color:var(--text-secondary);font-size:13px;padding:22px">No open positions yet.' + (eq ? ' Type a symbol above, e.g. HINDZINC, and press BUY.' : this.isMcx ? ' Pick B or S on a future (or an option) above.' : ' Pick B or S in the option chain, or build a strategy.') + '</div>'; return; }
         const th = 'padding:7px 8px;font-size:10.5px;color:var(--text-secondary);text-transform:uppercase;text-align:right;white-space:nowrap';
         const td = 'padding:7px 8px;text-align:right;border-top:1px solid rgba(15,23,42,0.05);white-space:nowrap;font-variant-numeric:tabular-nums';
-        let h = '<div class="card" style="padding:0;margin-bottom:12px;overflow:hidden"><div style="padding:12px 14px 4px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><div class="section-title" style="margin:0">' + (eq ? 'Holdings & intraday positions' : 'Open F&O positions') + '</div>'
+        let h = '<div class="card" style="padding:0;margin-bottom:12px;overflow:hidden"><div style="padding:12px 14px 4px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><div class="section-title" style="margin:0">' + (eq ? 'Holdings & intraday positions' : this.isMcx ? 'Open commodity positions' : 'Open F&O positions') + '</div>'
             + '<div style="font-size:12.5px">' + (eq ? 'Today ' + this.pnl(d.day_pnl) + ' · intraday ' + this.pnl(d.mis_unrealized) : 'Open P&L ' + this.pnl(d.unrealized)) + '</div></div><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px;min-width:640px"><thead><tr>';
         if (eq) {
             h += '<th style="' + th + ';text-align:left">Stock</th><th style="' + th + '">Type</th><th style="' + th + '">Qty</th><th style="' + th + '">Avg</th><th style="' + th + '">LTP</th><th style="' + th + '">Value</th><th style="' + th + '">P&L</th><th style="' + th + '"></th></tr></thead><tbody>';
@@ -542,22 +626,22 @@ const Paper = {
                     h += '<tr style="background:rgba(79,70,229,0.05)"><td colspan="5" style="padding:7px 8px;font-weight:800;color:var(--text-accent)">🧩 ' + this.e(p.strategy_name || 'Strategy') + ' · ' + legs.length + ' legs</td><td style="' + td + ';border:none">' + this.pnl(tot) + '</td><td style="' + td + ';border:none"><button class="pt-xs" data-g="' + p.strategy + '" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid var(--red);color:var(--red);background:var(--bg-card);cursor:pointer;font-weight:700">Exit strategy</button></td></tr>';
                 }
                 lastG = p.strategy;
-                h += '<tr><td style="' + td + ';text-align:left;font-weight:700' + (p.strategy ? ';padding-left:22px' : '') + '">' + this.e(p.tsym) + '<div style="font-size:10.5px;color:var(--text-secondary);font-weight:500">' + (p.kind === 'FUT' ? 'Future' : (p.kind === 'CE' ? 'Call ' : 'Put ') + this.n(p.strike)) + ' · exp ' + this.dlab(p.expiry) + (p.spot ? ' · spot ' + this.n(p.spot, 0) : '') + '</div></td>'
+                h += '<tr><td style="' + td + ';text-align:left;font-weight:700' + (p.strategy ? ';padding-left:22px' : '') + '">' + this.e(p.tsym) + '<div style="font-size:10.5px;color:var(--text-secondary);font-weight:500">' + (p.kind === 'FUT' ? 'Future' : (p.kind === 'CE' ? 'Call ' : 'Put ') + this.n(p.strike)) + ' · exp ' + this.dlab(p.expiry) + (p.spot && !(this.isMcx && p.kind === 'FUT') ? (this.isMcx ? ' · future ' : ' · spot ') + this.n(p.spot, 0) : '') + '</div></td>'
                    + '<td style="' + td + ';color:' + (p.qty < 0 ? 'var(--red)' : 'var(--green)') + ';font-weight:700">' + (p.qty < 0 ? '−' : '+') + this.n(Math.abs(p.lots), 0) + '</td><td style="' + td + '">' + this.n(p.qty, 0) + '</td><td style="' + td + '">' + this.n(p.avg) + '</td>'
                    + '<td style="' + td + '">' + this.n(p.ltp) + ' ' + this.pct(p.chg_pct) + (p.live ? '' : ' <span title="last known price" style="color:#a16207">*</span>') + '</td><td style="' + td + '">' + this.pnl(p.pnl) + '</td>'
                    + '<td style="' + td + '"><button class="pt-x" data-k="' + this.e(p.key) + '" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-card);cursor:pointer;font-weight:700">Exit</button></td></tr>';
             });
         }
-        h += '</tbody></table></div>' + (eq ? '' : '<div style="font-size:11px;color:var(--text-secondary);padding:6px 12px 10px">Premium received from selling is held until you close the position; losses on open positions reduce what\'s available. Expired contracts settle automatically at their value at 3:30 PM on expiry day.</div>') + '</div>';
+        h += '</tbody></table></div>' + (eq ? '' : '<div style="font-size:11px;color:var(--text-secondary);padding:6px 12px 10px">Premium received from selling is held until you close the position; losses on open positions reduce what\'s available. ' + (this.isMcx ? 'Expired contracts settle automatically after MCX closes on expiry day: futures at their last price, options at their value against the underlying future (in cash; on the real exchange an in-the-money option turns into a future).' : 'Expired contracts settle automatically at their value at 3:30 PM on expiry day.') + '</div>') + '</div>';
         el.innerHTML = h;
         el.querySelectorAll('.pt-x').forEach(b => b.addEventListener('click', async () => {
             b.disabled = true;
-            try { const r = await this.call('close', { body: eq ? { seg: 'EQ', key: b.dataset.k } : { seg: 'FO', keys: [b.dataset.k] } }); this.acct[this.tab] = r.account; this.toast('Position closed.'); this.paintSummary(); this.paintPositions(); this.paintOrders(); }
+            try { const r = await this.call('close', { body: eq ? { seg: 'EQ', key: b.dataset.k } : { seg: this.tab, keys: [b.dataset.k] } }); this.acct[this.tab] = r.account; this.toast('Position closed.'); this.paintSummary(); this.paintPositions(); this.paintOrders(); }
             catch (e) { b.disabled = false; this.toast(e.message, true); }
         }));
         el.querySelectorAll('.pt-xs').forEach(b => b.addEventListener('click', async () => {
             b.disabled = true;
-            try { const r = await this.call('close', { body: { seg: 'FO', strategy: b.dataset.g } }); this.acct.FO = r.account; this.toast('Strategy closed: all legs squared off.'); this.paintSummary(); this.paintPositions(); this.paintOrders(); }
+            try { const r = await this.call('close', { body: { seg: this.tab, strategy: b.dataset.g } }); this.acct[this.tab] = r.account; this.toast('Strategy closed: all legs squared off.'); this.paintSummary(); this.paintPositions(); this.paintOrders(); }
             catch (e) { b.disabled = false; this.toast(e.message, true); }
         }));
     },
@@ -619,7 +703,7 @@ const Paper = {
                 h += '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px;min-width:640px"><thead><tr style="text-align:left;color:var(--text-secondary);font-size:10.5px;text-transform:uppercase"><th style="padding:6px">When</th><th style="padding:6px">User</th><th style="padding:6px">Account</th><th style="padding:6px;text-align:right">Value at request</th><th style="padding:6px">Status</th><th></th></tr></thead><tbody>';
                 d.items.forEach(r => {
                     h += '<tr style="border-top:1px solid rgba(15,23,42,0.06)"><td style="padding:6px">' + this.e(r.at) + '</td><td style="padding:6px"><b>' + this.e(r.name || '') + '</b><div style="font-size:11px;color:var(--text-secondary)">' + this.e(r.email) + '</div></td>'
-                       + '<td style="padding:6px">' + (r.seg === 'FO' ? 'F&O ₹10 L' : 'Stocks ₹5 L') + (r.refills_so_far ? ' · ' + r.refills_so_far + ' before' : '') + '</td><td style="padding:6px;text-align:right">' + this.rs(r.account_value, 0) + '</td>'
+                       + '<td style="padding:6px">' + ({ FO: 'F&O ₹10 L', MCX: 'Commodity ₹10 L' }[r.seg] || 'Stocks ₹5 L') + (r.refills_so_far ? ' · ' + r.refills_so_far + ' before' : '') + '</td><td style="padding:6px;text-align:right">' + this.rs(r.account_value, 0) + '</td>'
                        + '<td style="padding:6px">' + (r.status === 'pending' ? '<b style="color:#a16207">Waiting</b>' : (r.status === 'approved' ? '<span style="color:var(--green)">Approved</span>' : '<span style="color:var(--red)">Rejected</span>') + '<div style="font-size:11px;color:var(--text-secondary)">' + this.e(r.decided_at || '') + '</div>') + '</td>'
                        + '<td style="padding:6px;white-space:nowrap">' + (r.status === 'pending' ? '<button class="pt-dec" data-id="' + r.id + '" data-a="1" style="padding:5px 12px;border-radius:6px;border:none;background:var(--green);color:#fff;font-weight:700;cursor:pointer">Approve</button> <button class="pt-dec" data-id="' + r.id + '" data-a="0" style="padding:5px 12px;border-radius:6px;border:1px solid var(--red);background:none;color:var(--red);font-weight:700;cursor:pointer">Reject</button>' : '') + '</td></tr>';
                 });
@@ -656,25 +740,26 @@ const Paper = {
                 + '<div style="font-size:11px;color:var(--text-secondary);line-height:1.5">booked ' + this.rs(x.realized, 0) + ' · open ' + this.rs(x.unrealized, 0) + ' · charges ' + this.rs(x.charges, 0)
                 + '<br>' + x.trades + ' trade' + (x.trades === 1 ? '' : 's') + ' · ' + x.open_positions + ' open' + (x.refills ? ' · ' + x.refills + ' fresh start' + (x.refills > 1 ? 's' : '') : '') + '</div>';
         };
-        const badge = { 'Equity': '#2563eb', 'F&O': '#7c3aed', 'Both': '#0891b2', 'Not traded yet': '#94a3b8' };
-        const U = d.users || [], bu = d.by_use || {};
+        const U = d.users || [], bu = d.by_use || {}, bs = d.by_seg || {};
+        const badgeColor = u => u.using === 'Not traded yet' ? '#94a3b8' : (u.using_segs || []).length > 1 ? '#0891b2' : ({ EQ: '#2563eb', FO: '#7c3aed', MCX: '#b45309' }[(u.using_segs || [])[0]] || '#64748b');
         let h = '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div class="section-title" style="margin:0">👥 Who is using Paper Trading</div>'
             + '<button id="pt-users-r" style="padding:5px 12px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-card);cursor:pointer;font-size:12px">↻ Refresh</button></div>'
             + '<div style="font-size:12.5px;color:var(--text-secondary);margin:6px 0 10px;line-height:1.6">' + d.count + ' user' + (d.count === 1 ? '' : 's') + ' · '
-            + ['Equity', 'F&O', 'Both'].map(k => (bu[k] || 0) + ' ' + (k === 'Both' ? 'both' : k)).join(' · ') + ' · ' + (bu['Not traded yet'] || 0) + ' not traded yet'
-            + '<br>All users together: Equity ' + money(d.total_pnl.EQ) + ' · F&O ' + money(d.total_pnl.FO)
+            + (bs.EQ || 0) + ' trade Equity · ' + (bs.FO || 0) + ' F&O · ' + (bs.MCX || 0) + ' Commodity' + (bu['More than one'] ? ' (' + bu['More than one'] + ' in more than one)' : '') + ' · ' + (bu['Not traded yet'] || 0) + ' not traded yet'
+            + '<br>All users together: Equity ' + money(d.total_pnl.EQ) + ' · F&O ' + money(d.total_pnl.FO) + ' · Commodity ' + money(d.total_pnl.MCX || 0)
             + ' <span style="font-size:11px">(P&L = account value now − starting capital; open positions at ' + (d.live ? 'live Angel One prices' : 'last known prices') + ', ' + this.e(d.as_of) + ')</span></div>';
         if (!U.length) h += '<div style="color:var(--text-secondary);font-size:13px">Nobody has opened Paper Trading yet.</div>';
         else {
             const th = 'padding:7px 8px;text-align:left;font-size:11px;text-transform:uppercase;color:var(--text-secondary);font-weight:700;white-space:nowrap';
             const td = 'padding:8px;border-top:1px solid rgba(15,23,42,0.06);vertical-align:top';
-            h += '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px;min-width:820px"><thead><tr>'
-               + '<th style="' + th + '">User</th><th style="' + th + '">Using</th><th style="' + th + '">Equity P&L (₹5 L)</th><th style="' + th + '">F&O P&L (₹10 L)</th><th style="' + th + '">Total P&L</th><th style="' + th + '">Last trade</th></tr></thead><tbody>';
+            h += '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px;min-width:1000px"><thead><tr>'
+               + '<th style="' + th + '">User</th><th style="' + th + '">Using</th><th style="' + th + '">Equity P&L (₹5 L)</th><th style="' + th + '">F&O P&L (₹10 L)</th><th style="' + th + '">Commodity P&L (₹10 L)</th><th style="' + th + '">Total P&L</th><th style="' + th + '">Last trade</th></tr></thead><tbody>';
             U.forEach(u => {
                 h += '<tr><td style="' + td + '"><b>' + this.e(u.name || u.email.split('@')[0]) + '</b><div style="font-size:11.5px;color:var(--text-secondary)">' + this.e(u.email) + '</div></td>'
-                   + '<td style="' + td + '"><span style="display:inline-block;white-space:nowrap;padding:2px 9px;border-radius:20px;font-size:11.5px;font-weight:700;color:#fff;background:' + (badge[u.using] || '#94a3b8') + '">' + this.e(u.using) + '</span></td>'
+                   + '<td style="' + td + '"><span style="display:inline-block;white-space:nowrap;padding:2px 9px;border-radius:20px;font-size:11.5px;font-weight:700;color:#fff;background:' + badgeColor(u) + '">' + this.e(u.using) + '</span></td>'
                    + '<td style="' + td + '">' + segCell(u.seg.EQ) + '</td>'
                    + '<td style="' + td + '">' + segCell(u.seg.FO) + '</td>'
+                   + '<td style="' + td + '">' + segCell(u.seg.MCX) + '</td>'
                    + '<td style="' + td + ';white-space:nowrap">' + money(u.total_pnl) + '</td>'
                    + '<td style="' + td + ';white-space:nowrap;color:var(--text-secondary)">' + this.e(u.last_trade || '—') + '</td></tr>';
             });

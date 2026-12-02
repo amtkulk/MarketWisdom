@@ -1,4 +1,4 @@
-"""Angel One SmartAPI: live NSE / NFO prices, option contracts and broker margin for Paper Trading.
+"""Angel One SmartAPI: live NSE / NFO / MCX prices, option contracts and broker margin for Paper Trading.
 
 Read-only use of the API: log in, read quotes, ask the margin calculator. It never places,
 modifies or cancels a real order.
@@ -41,6 +41,18 @@ SESSION_HOURS = 6           # log in again after this long (tokens last about a 
 INDEX_SPOT = {"NIFTY": ("Nifty 50", "99926000"), "BANKNIFTY": ("Nifty Bank", "99926009"),
               "FINNIFTY": ("Nifty Fin Service", "99926037"), "MIDCPNIFTY": ("NIFTY MID SELECT", "99926074")}
 INDEX_NAMES = tuple(INDEX_SPOT)
+
+# MCX commodities offered in Paper Trading: bullion, energy and base metals (the contracts that
+# trade until late evening). Agri contracts close at 5–9 PM and are left out.
+MCX_NAMES = ("GOLD", "GOLDM", "GOLDGUINEA", "GOLDPETAL", "GOLDTEN", "SILVER", "SILVERM", "SILVERMIC",
+             "CRUDEOIL", "CRUDEOILM", "NATURALGAS", "NATGASMINI", "COPPER", "ZINC", "ZINCMINI",
+             "ALUMINIUM", "ALUMINI", "LEAD", "LEADMINI", "NICKEL")
+# Contract size in price units (quantity of 1 lot), used only if Angel's list says 1 for these
+# (Angel quotes MCX quantity in units: CRUDEOIL 1 lot = 100 barrels, GOLD 1 lot = 100 × 10 g).
+MCX_LOT_FALLBACK = {"GOLD": 100, "GOLDM": 10, "GOLDTEN": 1, "GOLDGUINEA": 1, "GOLDPETAL": 1, "SILVER": 30,
+                    "SILVERM": 5, "SILVERMIC": 1, "CRUDEOIL": 100, "CRUDEOILM": 10, "NATURALGAS": 1250,
+                    "NATGASMINI": 250, "COPPER": 2500, "ZINC": 5000, "ZINCMINI": 1000, "ALUMINIUM": 5000,
+                    "ALUMINI": 1000, "LEAD": 5000, "LEADMINI": 1000, "NICKEL": 1500}
 
 _lock = threading.RLock()
 _quote_lock = threading.Lock()
@@ -215,12 +227,12 @@ def status():
 
 # ── instrument list (Angel's scrip master, ~40 MB JSON, read as a stream) ───
 
-_master = {"date": None, "eq": {}, "idx": {}, "fo": {}, "tok": {}, "loaded_at": None, "error": None}
+_master = {"date": None, "eq": {}, "idx": {}, "fo": {}, "mcx": {}, "tok": {}, "mtok": {}, "loaded_at": None, "error": None}
 _master_lock = threading.Lock()
 _OBJ = re.compile(rb"\{[^{}]*\}")
 
 
-def _parse_record(r, eq, idx, fo):
+def _parse_record(r, eq, idx, fo, mcx=None):
     ex, it, sym = r.get("exch_seg"), r.get("instrumenttype") or "", r.get("symbol") or ""
     try:
         tick = float(r.get("tick_size") or 0) / 100.0 or 0.05
@@ -243,23 +255,37 @@ def _parse_record(r, eq, idx, fo):
         strike = round(float(r.get("strike") or 0) / 100.0, 2) if kind != "FUT" else None
         fo.setdefault(r.get("name"), []).append((str(r["token"]), sym, kind, exp, strike, lot, tick,
                                                   "IDX" if it.endswith("IDX") else "STK"))
+    elif ex == "MCX" and mcx is not None and it in ("FUTCOM", "OPTFUT") and (r.get("name") or "") in MCX_NAMES:
+        name = r.get("name")
+        try:
+            exp = dt.datetime.strptime(r.get("expiry") or "", "%d%b%Y").date().isoformat()
+            lot = int(float(r.get("lotsize") or 0))
+        except ValueError:
+            return
+        if lot <= 1 and MCX_LOT_FALLBACK.get(name, 1) > 1:
+            lot = MCX_LOT_FALLBACK[name]
+        kind = "FUT" if it == "FUTCOM" else ("CE" if sym.endswith("CE") else "PE" if sym.endswith("PE") else None)
+        if not kind or lot <= 0:
+            return
+        strike = round(float(r.get("strike") or 0) / 100.0, 2) if kind != "FUT" else None
+        mcx.setdefault(name, []).append((str(r["token"]), sym, kind, exp, strike, lot, tick, "COM"))
 
 
 def parse_master_stream(chunks):
-    """Iterate the master file's bytes in chunks → (eq, idx, fo). Memory stays small."""
-    eq, idx, fo = {}, {}, {}
+    """Iterate the master file's bytes in chunks → (eq, idx, fo, mcx). Memory stays small."""
+    eq, idx, fo, mcx = {}, {}, {}, {}
     buf = b""
     for chunk in chunks:
         buf += chunk
         last = 0
         for m in _OBJ.finditer(buf):
             try:
-                _parse_record(json.loads(m.group(0)), eq, idx, fo)
+                _parse_record(json.loads(m.group(0)), eq, idx, fo, mcx)
             except (ValueError, KeyError):
                 pass
             last = m.end()
         buf = buf[last:]
-    return eq, idx, fo
+    return eq, idx, fo, mcx
 
 
 def _download_master():
@@ -290,23 +316,27 @@ def load_master(force=False):
             if not force and os.path.exists(p):
                 with open(p) as f:
                     d = json.load(f)
+                if "mcx" not in d:
+                    raise ValueError("cached list is from before commodities were added")
                 fo = {k: [tuple(x) for x in v] for k, v in d["fo"].items()}
-                _master.update(date=want, eq={k: tuple(v) for k, v in d["eq"].items()}, idx=d["idx"], fo=fo,
-                               loaded_at=d.get("loaded_at"), error=None, tok=_tok_index(fo))
+                mcx = {k: [tuple(x) for x in v] for k, v in d["mcx"].items()}
+                _master.update(date=want, eq={k: tuple(v) for k, v in d["eq"].items()}, idx=d["idx"], fo=fo, mcx=mcx,
+                               loaded_at=d.get("loaded_at"), error=None, tok=_tok_index(fo), mtok=_tok_index(mcx))
                 return _master
         except Exception:
             pass
         try:
-            eq, idx, fo = _download_master()
+            eq, idx, fo, mcx = _download_master()
             if not fo:
                 raise RuntimeError("the list had no F&O contracts")
-            for v in fo.values():
+            for v in list(fo.values()) + list(mcx.values()):
                 v.sort(key=lambda x: (x[3], x[2], x[4] or 0))
             loaded = n.strftime("%d %b %Y %H:%M")
-            _master.update(date=want, eq=eq, idx=idx, fo=fo, loaded_at=loaded, error=None, tok=_tok_index(fo))
+            _master.update(date=want, eq=eq, idx=idx, fo=fo, mcx=mcx, loaded_at=loaded, error=None,
+                           tok=_tok_index(fo), mtok=_tok_index(mcx))
             try:
                 with open(p, "w") as f:
-                    json.dump({"eq": eq, "idx": idx, "fo": fo, "loaded_at": loaded}, f)
+                    json.dump({"eq": eq, "idx": idx, "fo": fo, "mcx": mcx, "loaded_at": loaded}, f)
             except Exception:
                 pass
         except Exception as e:
@@ -322,7 +352,7 @@ def _tok_index(fo):
 
 def master_info():
     return {"date": _master["date"], "loaded_at": _master["loaded_at"], "equities": len(_master["eq"]),
-            "fo_underlyings": len(_master["fo"]), "error": _master["error"]}
+            "fo_underlyings": len(_master["fo"]), "commodities": len(_master.get("mcx") or {}), "error": _master["error"]}
 
 
 # ── lookups used by Paper Trading ───────────────────────────────────────────
@@ -344,7 +374,15 @@ def search_equity(q, limit=12):
     return (starts + rest)[:limit]
 
 
-def underlyings():
+def _book(exch):
+    m = load_master()
+    return m["mcx"] if exch == "MCX" else m["fo"]
+
+
+def underlyings(exch="NFO"):
+    if exch == "MCX":
+        have = _book("MCX")
+        return [n for n in MCX_NAMES if n in have]
     m = load_master()
     names = sorted(m["fo"])
     idx = [n for n in INDEX_NAMES if n in m["fo"]]
@@ -352,7 +390,7 @@ def underlyings():
 
 
 def spot_key(underlying):
-    """(exch, token) for the underlying's spot price."""
+    """(exch, token) for the underlying's spot price (NSE only; commodities use their future)."""
     m = load_master()
     u = underlying.upper()
     if u in INDEX_SPOT:
@@ -362,29 +400,26 @@ def spot_key(underlying):
     return ("NSE", v[0]) if v else None
 
 
-def expiries(underlying, today=None):
+def expiries(underlying, today=None, exch="NFO"):
     today = (today or now_ist().date()).isoformat()
-    m = load_master()
-    return sorted({c[3] for c in m["fo"].get(underlying.upper(), []) if c[2] != "FUT" and c[3] >= today})
+    return sorted({c[3] for c in _book(exch).get(underlying.upper(), []) if c[2] != "FUT" and c[3] >= today})
 
 
-def futures(underlying, today=None):
+def futures(underlying, today=None, exch="NFO"):
     today = (today or now_ist().date()).isoformat()
-    m = load_master()
-    return [c for c in m["fo"].get(underlying.upper(), []) if c[2] == "FUT" and c[3] >= today]
+    return [c for c in _book(exch).get(underlying.upper(), []) if c[2] == "FUT" and c[3] >= today]
 
 
-def chain_contracts(underlying, expiry):
+def chain_contracts(underlying, expiry, exch="NFO"):
     """{strike: {'CE': contract, 'PE': contract}} for one expiry."""
-    m = load_master()
     out = {}
-    for c in m["fo"].get(underlying.upper(), []):
+    for c in _book(exch).get(underlying.upper(), []):
         if c[3] == expiry and c[2] in ("CE", "PE"):
             out.setdefault(c[4], {})[c[2]] = c
     return out
 
 
-def contract(token):
+def contract(token, exch="NFO"):
     """Look a contract up by token (for orders sent from the page)."""
     m = load_master()
-    return (m.get("tok") or {}).get(str(token), (None, None))
+    return (m.get("mtok" if exch == "MCX" else "tok") or {}).get(str(token), (None, None))
