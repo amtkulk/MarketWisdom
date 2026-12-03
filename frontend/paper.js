@@ -604,18 +604,23 @@ const Paper = {
     paintPositions() {
         const d = this.acct[this.tab], el = document.getElementById('pt-pos'); if (!d || !el) return;
         const eq = this.tab === 'EQ';
+        if (eq && this._cvOpen && el.querySelector('.pt-cvrow[data-s="' + this._cvOpen + '"]')) return;   // keep the convert form while it's open
+        this._cvOpen = null;
         if (!d.positions.length) { el.innerHTML = '<div class="card" style="margin-bottom:12px;text-align:center;color:var(--text-secondary);font-size:13px;padding:22px">No open positions yet.' + (eq ? ' Type a symbol above, e.g. HINDZINC, and press BUY.' : this.isMcx ? ' Pick B or S on a future (or an option) above.' : ' Pick B or S in the option chain, or build a strategy.') + '</div>'; return; }
         const th = 'padding:7px 8px;font-size:10.5px;color:var(--text-secondary);text-transform:uppercase;text-align:right;white-space:nowrap';
         const td = 'padding:7px 8px;text-align:right;border-top:1px solid rgba(15,23,42,0.05);white-space:nowrap;font-variant-numeric:tabular-nums';
         let h = '<div class="card" style="padding:0;margin-bottom:12px;overflow:hidden"><div style="padding:12px 14px 4px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><div class="section-title" style="margin:0">' + (eq ? 'Holdings & intraday positions' : this.isMcx ? 'Open commodity positions' : 'Open F&O positions') + '</div>'
             + '<div style="font-size:12.5px">' + (eq ? 'Today ' + this.pnl(d.day_pnl) + ' · intraday ' + this.pnl(d.mis_unrealized) : 'Open P&L ' + this.pnl(d.unrealized)) + '</div></div><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px;min-width:640px"><thead><tr>';
+        const held = sym => ((d.positions.find(x => x.symbol === sym && x.product === 'CNC') || {}).qty || 0);
         if (eq) {
             h += '<th style="' + th + ';text-align:left">Stock</th><th style="' + th + '">Type</th><th style="' + th + '">Qty</th><th style="' + th + '">Avg</th><th style="' + th + '">LTP</th><th style="' + th + '">Value</th><th style="' + th + '">P&L</th><th style="' + th + '"></th></tr></thead><tbody>';
             d.positions.forEach(p => {
                 h += '<tr><td style="' + td + ';text-align:left;font-weight:800">' + this.e(p.symbol) + (typeof app !== 'undefined' && app.stockLinks ? app.stockLinks(p.symbol) : '') + '</td><td style="' + td + '">' + (p.product === 'CNC' ? 'Delivery' : '<span style="color:#a16207;font-weight:700">Intraday</span>') + '</td>'
                    + '<td style="' + td + ';color:' + (p.qty < 0 ? 'var(--red)' : 'inherit') + '">' + this.n(p.qty, 0) + '</td><td style="' + td + '">' + this.n(p.avg) + '</td><td style="' + td + '">' + this.n(p.ltp) + ' ' + this.pct(p.chg_pct) + (p.live ? '' : ' <span title="last known price" style="color:#a16207">*</span>') + '</td>'
                    + '<td style="' + td + '">' + this.rs(p.value, 0) + '</td><td style="' + td + '">' + this.pnl(p.pnl) + ' <span style="font-size:11px">' + (p.pnl_pct !== null ? '(' + p.pnl_pct.toFixed(2) + '%)' : '') + '</span></td>'
-                   + '<td style="' + td + '"><button class="pt-x" data-k="' + this.e(p.key) + '" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-card);cursor:pointer;font-weight:700">' + (p.qty > 0 ? 'Sell all' : 'Buy back') + '</button></td></tr>';
+                   + '<td style="' + td + '">' + (p.product === 'MIS' && (p.qty > 0 || held(p.symbol) > 0) ? '<button class="pt-cv" data-s="' + this.e(p.symbol) + '" data-q="' + Math.abs(p.qty) + '" data-long="' + (p.qty > 0 ? 1 : 0) + '" title="Convert this intraday position to delivery" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid #a16207;color:#a16207;background:var(--bg-card);cursor:pointer;font-weight:700;margin-right:6px">→ Delivery</button>' : '')
+                   + '<button class="pt-x" data-k="' + this.e(p.key) + '" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-card);cursor:pointer;font-weight:700">' + (p.qty > 0 ? 'Sell all' : 'Buy back') + '</button></td></tr>'
+                   + '<tr class="pt-cvrow" data-s="' + this.e(p.symbol) + '" style="display:none"><td colspan="8" style="padding:8px 10px;background:rgba(161,98,7,0.06);border-top:1px dashed rgba(161,98,7,0.4)"></td></tr>';
             });
         } else {
             h += '<th style="' + th + ';text-align:left">Contract</th><th style="' + th + '">Lots</th><th style="' + th + '">Qty</th><th style="' + th + '">Avg</th><th style="' + th + '">LTP</th><th style="' + th + '">P&L</th><th style="' + th + '"></th></tr></thead><tbody>';
@@ -639,6 +644,38 @@ const Paper = {
             try { const r = await this.call('close', { body: eq ? { seg: 'EQ', key: b.dataset.k } : { seg: this.tab, keys: [b.dataset.k] } }); this.acct[this.tab] = r.account; this.toast('Position closed.'); this.paintSummary(); this.paintPositions(); this.paintOrders(); }
             catch (e) { b.disabled = false; this.toast(e.message, true); }
         }));
+        el.querySelectorAll('.pt-cv').forEach(b => b.addEventListener('click', () => {
+            const sym = b.dataset.s, max = +b.dataset.q, long = b.dataset.long === '1';
+            const row = el.querySelector('.pt-cvrow[data-s="' + sym + '"]'); if (!row) return;
+            if (row.style.display !== 'none') { row.style.display = 'none'; this._cvOpen = null; return; }
+            el.querySelectorAll('.pt-cvrow').forEach(r => { r.style.display = 'none'; });
+            this._cvOpen = sym;
+            const pos = d.positions.find(x => x.symbol === sym && x.product === 'MIS') || {};
+            const maxQ = long ? max : Math.min(max, held(sym));
+            row.style.display = '';
+            row.firstElementChild.innerHTML = '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12.5px">'
+                + '<b>Convert ' + this.e(sym) + ' Intraday → Delivery</b>'
+                + '<label>Qty <input class="pt-cvq" type="number" min="1" max="' + maxQ + '" value="' + maxQ + '" style="width:90px;padding:5px 8px;border:1px solid var(--border-color);border-radius:6px;background:var(--bg-card);color:var(--text-primary)"> of ' + maxQ + '</label>'
+                + '<span class="pt-cvinfo" style="color:var(--text-secondary)"></span>'
+                + '<button class="pt-cvgo" style="padding:6px 14px;border-radius:6px;border:none;background:#a16207;color:#fff;font-weight:800;cursor:pointer">Convert</button>'
+                + '<button class="pt-cvno" style="padding:6px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-card);cursor:pointer">Cancel</button></div>'
+                + '<div style="font-size:11px;color:var(--text-secondary);margin-top:5px">' + (long
+                    ? 'The shares move to your holdings at your buy price (' + this.n(pos.avg) + '). The full value is paid from cash instead of 20% margin, and the extra delivery charges (STT 0.1%, stamp duty) apply.'
+                    : 'Your short sale at ' + this.n(pos.avg) + ' becomes a sale of shares you hold in Delivery (profit or loss booked against their cost); delivery STT and the DP charge apply.') + '</div>';
+            const qi = row.querySelector('.pt-cvq'), info = row.querySelector('.pt-cvinfo');
+            const upd = () => { const q = Math.max(0, Math.min(maxQ, +qi.value || 0)); info.textContent = long ? 'Needs about ' + this.rs(q * (pos.avg || 0), 0) + ' of available cash' : 'You receive about ' + this.rs(q * (pos.avg || 0), 0); };
+            qi.addEventListener('input', upd); upd();
+            row.querySelector('.pt-cvno').addEventListener('click', () => { row.style.display = 'none'; this._cvOpen = null; });
+            row.querySelector('.pt-cvgo').addEventListener('click', async (ev) => {
+                const btn = ev.currentTarget; btn.disabled = true;
+                try {
+                    const r = await this.call('convert', { body: { symbol: sym, qty: +qi.value, to: 'CNC' } });
+                    this._cvOpen = null;
+                    this.acct.EQ = r.account; this.toast('Converted ' + r.order.qty + ' ' + sym + ' to Delivery.');
+                    this.paintSummary(); this.paintPositions(); this.paintOrders();
+                } catch (e) { btn.disabled = false; this.toast(e.message, true); }
+            });
+        }));
         el.querySelectorAll('.pt-xs').forEach(b => b.addEventListener('click', async () => {
             b.disabled = true;
             try { const r = await this.call('close', { body: { seg: this.tab, strategy: b.dataset.g } }); this.acct[this.tab] = r.account; this.toast('Strategy closed: all legs squared off.'); this.paintSummary(); this.paintPositions(); this.paintOrders(); }
@@ -654,6 +691,7 @@ const Paper = {
         d.orders.slice(0, 40).forEach(o => {
             let t;
             if (o.legs) t = o.legs.map(l => '<b style="color:' + (l.side === 'BUY' ? 'var(--green)' : l.side === 'SELL' ? 'var(--red)' : 'inherit') + '">' + l.side + '</b> ' + (l.lots ? l.lots + '× ' : '') + this.e(l.tsym) + ' @ ' + this.n(l.price)).join(' · ') + (o.strategy ? ' <span style="color:var(--text-accent)">(' + this.e(o.strategy) + ')</span>' : '');
+            else if (o.symbol && o.side === 'CONVERT') t = '<b style="color:#a16207">CONVERT</b> ' + o.qty + ' ' + this.e(o.symbol) + ' Intraday → Delivery @ ' + this.n(o.price);
             else if (o.symbol) t = '<b style="color:' + (o.side === 'BUY' ? 'var(--green)' : 'var(--red)') + '">' + o.side + '</b> ' + o.qty + ' ' + this.e(o.symbol) + ' @ ' + this.n(o.price) + ' · ' + (o.product === 'CNC' ? 'Delivery' : 'Intraday');
             else t = '';
             h += '<div style="padding:5px 0;border-top:1px solid rgba(15,23,42,0.05);display:flex;gap:10px;flex-wrap:wrap"><span style="color:var(--text-secondary);min-width:140px">' + this.e(o.time) + '</span><span style="flex:1;min-width:200px">' + t + (o.note ? ' <i style="color:var(--text-secondary)">' + this.e(o.note) + '</i>' : '') + '</span>'

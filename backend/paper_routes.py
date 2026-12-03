@@ -182,6 +182,19 @@ def p_close():
     return _wrap(go)
 
 
+@paper_bp.route("/api/paper/convert", methods=["POST"])
+def p_convert():
+    u, err = _need_member()
+    if err:
+        return err
+    b = request.get_json(silent=True) or {}
+
+    def go():
+        o, _ = paper.convert_equity(u["email"], b.get("symbol"), b.get("qty"), b.get("to", "CNC"), u.get("name", ""))
+        return {"order": o, "account": paper.summary(u["email"], "EQ", u.get("name", ""))}
+    return _wrap(go)
+
+
 @paper_bp.route("/api/paper/strategies")
 def p_strategies():
     return jsonify({"items": paper.strategy_list()})

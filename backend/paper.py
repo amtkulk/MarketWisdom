@@ -389,6 +389,87 @@ def place_equity(email, symbol, side, qty, product, name=""):
         return o, acc
 
 
+def convert_equity(email, symbol, qty=None, to="CNC", name=""):
+    """Convert an open Intraday (MIS) position to Delivery (CNC), fully or partly, like a
+    broker's "convert position". Same day, until the 3:20 PM intraday square-off.
+
+      • Intraday BUY → Delivery: the shares move to your holdings at your buy price; the full
+        value is now paid from cash (instead of 20% margin). Needs enough available cash.
+      • Intraday SELL (short) → Delivery: only if you hold the shares in Delivery; it becomes
+        a sale of those shares at your short price (P&L booked against your holding's cost).
+
+    Charges are re-worked as a delivery trade: the difference (delivery STT 0.1% and stamp
+    duty instead of the intraday rates, DP charge on a delivery sale) is charged now."""
+    symbol, to = (symbol or "").upper().strip(), (to or "CNC").upper()
+    if to != "CNC":
+        raise PaperError("Only Intraday → Delivery conversion is available.")
+    _check_hours()
+    n = now_ist()
+    if n.time() >= MIS_SQUAREOFF and os.environ.get("PAPER_ALLOW_OFFHOURS") != "1":
+        raise PaperError("Intraday positions can be converted until 3:20 PM (after that they are squared off).")
+    with _lock(_key(email, "EQ")):
+        acc = load(email, "EQ", name)
+        sweep(acc)
+        mk, ck = "%s|MIS" % symbol, "%s|CNC" % symbol
+        mis = acc["positions"].get(mk)
+        if not mis or not mis["qty"]:
+            raise PaperError("No open intraday position in %s." % symbol)
+        have = abs(mis["qty"])
+        try:
+            k = have if qty in (None, "", 0, "0") else int(qty)
+        except (TypeError, ValueError):
+            raise PaperError("Quantity must be a whole number of shares.")
+        if k < 1 or k > have:
+            raise PaperError("You can convert 1 to %d shares of %s." % (have, symbol))
+        px = mis["avg"]
+        long = mis["qty"] > 0
+        today = n.strftime("%Y-%m-%d")
+        cnc = acc["positions"].get(ck) or {"key": ck, "symbol": symbol, "product": "CNC", "qty": 0, "avg": 0.0,
+                                           "realized": 0.0, "opened": today}
+        side = "BUY" if long else "SELL"
+        dp_days = acc.setdefault("dp_days", {})
+        dp = (not long) and dp_days.get(symbol) != today
+        full = charge_breakdown("EQ", "CNC", side, k, px, dp=dp)
+        paid = charge_breakdown("EQ", "MIS", side, k, px)
+        bd = {kk: round(max(0.0, full[kk] - paid[kk]), 2) for kk in CHARGE_PARTS}
+        bd["total"] = round(sum(bd[kk] for kk in CHARGE_PARTS), 2)
+        realized = 0.0
+        if long:
+            blocked_after = _mis_blocked(acc) - k * px * MIS_MARGIN
+            need = k * px + bd["total"]
+            if acc["cash"] - need - blocked_after < -1e-6:
+                raise PaperError("Not enough funds to take delivery: it needs ₹{:,.2f} (value ₹{:,.2f} + ₹{:,.2f} extra delivery charges); "
+                                 "you have ₹{:,.2f} available. Try converting fewer shares."
+                                 .format(need, k * px, bd["total"], max(0.0, acc["cash"] - blocked_after)))
+            acc["cash"] -= need
+            mis["qty"] -= k
+            _apply(cnc, k, px)
+        else:
+            if cnc["qty"] < k:
+                raise PaperError("A short intraday position can only become a delivery sale of shares you hold. "
+                                 "You hold %d %s in Delivery." % (max(0, cnc["qty"]), symbol))
+            realized = _apply(cnc, -k, px)
+            mis["qty"] += k
+            acc["cash"] += k * px - bd["total"]
+            acc["realized"] = round(acc["realized"] + realized, 2)
+            if dp:
+                dp_days[symbol] = today
+        _book_charges(acc, bd)
+        for key, p in ((mk, mis), (ck, cnc)):
+            if p["qty"]:
+                acc["positions"][key] = p
+            else:
+                acc["positions"].pop(key, None)
+        acc["cash"] = round(acc["cash"], 2)
+        o = _order(acc, seg="EQ", symbol=symbol, side="CONVERT", qty=k, price=round(px, 2), product="CNC",
+                   from_product="MIS", direction=side, charges=bd["total"], charges_detail=bd, realized=round(realized, 2),
+                   note=("moved to holdings at your intraday buy price" if long
+                         else "sold from your holdings at your intraday short price")
+                        + ("; charges = the extra for delivery" if bd["total"] else ""))
+        save(acc)
+        return o, acc
+
+
 # ── F&O ────────────────────────────────────────────────────────────────────
 
 def _fo_pos(contract_tuple, und, seg="FO"):
