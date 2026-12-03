@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v82',
+    VERSION: 'v83',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -12,6 +12,36 @@ const app = {
     // content, and casual visitors get value before signing up. Personal/compute
     // -heavy pages (watchlist, screeners, overview, chartink) stay gated.
     PUBLIC_ROUTES: new Set(['home', 'global', 'heatmap', 'autosales', 'war-news', 'about', 'contact', 'disclaimer']),
+    // Scanners: switched off for everyone except admins for now (shown greyed out with a lock).
+    // To open one to everyone again, remove it from this list (and from SCANNER_ADMIN_ONLY on the server).
+    ADMIN_ONLY_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink']),
+
+    _isAdmin() {
+        try { const u = typeof Auth !== 'undefined' && Auth.user && Auth.user(); return !!(u && u.is_admin); } catch (e) { return false; }
+    },
+
+    // Grey out + lock the scanner links in the side menu for non-admins.
+    paintNavLocks() {
+        const admin = this._isAdmin();
+        document.querySelectorAll('.nav-btn').forEach(btn => {
+            const t = btn.getAttribute('data-target');
+            if (!this.ADMIN_ONLY_ROUTES.has(t)) return;
+            btn.classList.toggle('nav-locked', !admin);
+            btn.title = admin ? 'Admins only for now — hidden from other users' : 'Coming soon';
+        });
+    },
+
+    renderLocked(container, route) {
+        const titles = { screener: 'Stock Screener', master: 'Master Screener', smallmid: 'Small/Mid Master', microcap: 'Micro Cap Scanner', gems: 'Hidden Gems',
+                         multibagger: 'Multibagger Early Signal', daytrader: 'Day Trader Scanner', chartink: 'Chartink Comparator' };
+        container.innerHTML = `
+            <div class="card" style="max-width:560px;margin:40px auto;text-align:center;padding:36px 28px">
+                <div style="font-size:42px;margin-bottom:10px">🔒</div>
+                <h2 style="font-size:20px;font-weight:800;color:var(--text-primary);margin-bottom:8px">${titles[route] || 'This scanner'} is coming soon</h2>
+                <p style="font-size:13.5px;color:var(--text-secondary);line-height:1.7;margin-bottom:18px">We're improving our scanners and will open them again soon. Meanwhile, the <b>Wyckoff Scanner</b> is available.</p>
+                <a href="#wyckoff" style="display:inline-block;padding:10px 22px;text-decoration:none;background:var(--text-accent);color:#fff;border-radius:10px;font-weight:700;font-size:14px">📐 Open Wyckoff Scanner</a>
+            </div>`;
+    },
 
     setupMobileMenu() {
         const toggle  = document.getElementById('menu-toggle');
@@ -98,6 +128,7 @@ const app = {
         this.bindNav();
         // Default to landing page; only respect a #hash if it's public or the user is signed in.
         const hashRoute = window.location.hash.replace('#', '');
+        this.paintNavLocks();
         const initial = this._resolveRoute(hashRoute || 'home');
         this.navigate(initial);
 
@@ -108,6 +139,7 @@ const app = {
 
         // Re-render the current page after a sign-in / sign-out so gates update live.
         window.addEventListener('mw-auth-changed', () => {
+            this.paintNavLocks();
             const route = window.location.hash.replace('#', '') || 'home';
             this.navigate(this._resolveRoute(route));
             this.alerts.poll();                 // refresh alerts on auth change
@@ -219,6 +251,7 @@ const app = {
 
     _resolveRoute(route) {
         // Gate disabled → all routes are always themselves; no gate ever appears.
+        if (this.ADMIN_ONLY_ROUTES.has(route) && !this._isAdmin()) return '__locked:' + route;
         if (!this.GATE_ENABLED) return route;
         // Public routes always resolve as themselves; everything else needs sign-in.
         if (this.PUBLIC_ROUTES.has(route)) return route;
@@ -243,7 +276,7 @@ const app = {
     },
 
     updateNavState(route) {
-        const shown = route.startsWith('__gate:') ? route.slice(7) : route;
+        const shown = route.startsWith('__gate:') ? route.slice(7) : route.startsWith('__locked:') ? route.slice(9) : route;
         document.querySelectorAll('.nav-btn').forEach(btn => {
             if (btn.getAttribute('data-target') === shown) {
                 btn.classList.add('active');
@@ -313,6 +346,10 @@ const app = {
         // Gated: user tried to open a page but isn't signed in.
         if (route.startsWith('__gate:')) {
             this.renderSignInGate(container, route.slice(7));
+            return;
+        }
+        if (route.startsWith('__locked:')) {
+            this.renderLocked(container, route.slice(9));
             return;
         }
 
@@ -3407,7 +3444,14 @@ const app = {
             <path d="M32 41 L28 47 L36 47 Z" fill="#fbbf24"/>
         </svg>`;
 
-        const card = (href, color, icon, title, desc, cta, isNew) => `
+        const locked = (href) => this.ADMIN_ONLY_ROUTES.has(href.slice(1)) && !this._isAdmin();
+        const card = (href, color, icon, title, desc, cta, isNew) => locked(href) ? `
+            <a href="${href}" class="feature-card feature-locked" style="--card-color: #94a3b8" title="Coming soon">
+                <div class="feature-icon" style="color:#94a3b8;filter:grayscale(1)">${icon}</div>
+                <div class="feature-title">${title} <span style="font-size:10px;font-weight:800;color:#475569;background:rgba(148,163,184,0.25);padding:2px 7px;border-radius:20px;vertical-align:middle;margin-left:4px">🔒 COMING SOON</span></div>
+                <div class="feature-desc">${desc}</div>
+                <div class="feature-link" style="color:#94a3b8">Coming soon</div>
+            </a>` : `
             <a href="${href}" class="feature-card" style="--card-color: ${color}">
                 <div class="feature-icon" style="color:${color}">${icon}</div>
                 <div class="feature-title">${title}${isNew ? ' <span style="font-size:10px;font-weight:800;color:#0f172a;background:var(--green);padding:2px 7px;border-radius:20px;vertical-align:middle;margin-left:4px">NEW</span>' : ''}</div>
@@ -3591,8 +3635,11 @@ const app = {
         // Wyckoff (same rules as the Wyckoff scanner) + Multibagger Signal (loads separately)
         html += this.overviewWyckoffHtml(d.wyckoff);
         const mbId = 'ov-mb-' + String(d.ticker || '').replace(/[^A-Za-z0-9]/g, '_');
-        html += '<div id="'+mbId+'" class="card" style="border-top:3px solid #16a34a"><div class="section-title">🚀 Multibagger Signal <span style="font-size:11px;font-weight:500;color:var(--text-secondary)">· 115-point model, same as the Multibagger page</span></div>'
-              + '<div style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--text-secondary)"><span class="spinner"></span> Checking financials, shareholding and BSE filings (15–30 s)…</div></div>';
+        const showMb = !this.ADMIN_ONLY_ROUTES.has('multibagger') || this._isAdmin();   // Multibagger is admins-only for now
+        if (showMb) {
+            html += '<div id="'+mbId+'" class="card" style="border-top:3px solid #16a34a"><div class="section-title">🚀 Multibagger Signal <span style="font-size:11px;font-weight:500;color:var(--text-secondary)">· 115-point model, same as the Multibagger page</span></div>'
+                  + '<div style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--text-secondary)"><span class="spinner"></span> Checking financials, shareholding and BSE filings (15–30 s)…</div></div>';
+        }
 
         // Fundamentals (Screener.in)
         if (d.fundamental_checks) {
@@ -3682,7 +3729,7 @@ const app = {
         </div>`;
 
         container.innerHTML = html;
-        if (d.ticker) this.loadOverviewMultibagger(mbId, d.ticker);
+        if (d.ticker && showMb) this.loadOverviewMultibagger(mbId, d.ticker);
     },
 
     // Wyckoff card for Stock Overview: score + phase, or why no setup is firing, per timeframe.

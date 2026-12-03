@@ -162,7 +162,7 @@ const api = {
 
         const res = await fetch(`${API_BASE_URL}/chartink`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...this._authH() },
             body: JSON.stringify({ url1, label1, url2, label2 })
         });
         if (!res.ok) {
@@ -266,7 +266,7 @@ const api = {
     },
 
     async startScreenerScan(market) {
-        const res = await fetch(`${API_BASE_URL}/screener/start?market=${market}`, { method: 'POST' });
+        const res = await fetch(`${API_BASE_URL}/screener/start?market=${market}`, { method: 'POST', headers: this._authH() });
         if (!res.ok) {
             let err;
             try { err = await res.json(); } catch(e) { throw new Error(`Server error (Status: ${res.status}).`); }
@@ -276,13 +276,13 @@ const api = {
     },
 
     async getScreenerStatus(market) {
-        const res = await fetch(`${API_BASE_URL}/screener/status?market=${market}`);
+        const res = await fetch(`${API_BASE_URL}/screener/status?market=${market}`, { headers: this._authH() });
         if (!res.ok) return { status: 'error' };
         return res.json();
     },
 
     async getScreenerResults(market) {
-        const res = await fetch(`${API_BASE_URL}/screener/results?market=${market}`);
+        const res = await fetch(`${API_BASE_URL}/screener/results?market=${market}`, { headers: this._authH() });
         if (!res.ok) {
             let err;
             try { err = await res.json(); } catch(e) { throw new Error(`Server error (Status: ${res.status}).`); }
@@ -374,7 +374,7 @@ const api = {
     },
 
     async multibaggerCheck(q) {
-        const res = await fetch(`${API_BASE_URL}/multibagger/check?q=${encodeURIComponent(q)}`);
+        const res = await fetch(`${API_BASE_URL}/multibagger/check?q=${encodeURIComponent(q)}`, { headers: this._authH() });
         let data;
         try { data = await res.json(); } catch(e) { throw new Error(`Server error (Status: ${res.status}). The check may have timed out — try again.`); }
         if (!res.ok) throw new Error(data.error || 'Check failed');

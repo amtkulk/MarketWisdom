@@ -29,12 +29,12 @@ const DayTrader = {
             return body;
         },
         async status(mode) {
-            const res = await fetch(`${API_BASE_URL}/daytrader/status?mode=${mode}`);
+            const res = await fetch(`${API_BASE_URL}/daytrader/status?mode=${mode}`, { headers: (typeof Auth !== 'undefined' && Auth.headers) ? Auth.headers() : {} });
             if (!res.ok) return { status: 'error' };
             return res.json();
         },
         async results(mode) {
-            const res = await fetch(`${API_BASE_URL}/daytrader/results?mode=${mode}`);
+            const res = await fetch(`${API_BASE_URL}/daytrader/results?mode=${mode}`, { headers: (typeof Auth !== 'undefined' && Auth.headers) ? Auth.headers() : {} });
             if (!res.ok) throw new Error(`Server error (${res.status})`);
             return res.json();
         },

@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v82"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v83"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -367,6 +367,27 @@ def _require_admin():
     if not u.get("is_admin"):
         return None, (jsonify({"error": "Admin access required."}), 403)
     return u, None
+
+
+# ── Scanners: admins only for now ─────────────────────────────────────────
+# The scanner pages are switched off for everyone except admins (the site shows them greyed
+# out as "coming soon"). Wyckoff stays open. To open a scanner again, remove its prefix here
+# and its page from ADMIN_ONLY_ROUTES in frontend/app.js.
+SCANNER_ADMIN_ONLY = ("/api/screener/", "/api/daytrader/", "/api/chartink", "/api/multibagger/", "/api/hidden_gems/")
+SCANNER_OPEN_MARKETS = {"india_wyckoff"}
+
+
+@app.before_request
+def _scanners_admins_only():
+    p = request.path
+    if request.method == "OPTIONS" or not p.startswith(SCANNER_ADMIN_ONLY):
+        return None
+    if p.startswith("/api/screener/") and (request.args.get("market") or "").lower() in SCANNER_OPEN_MARKETS:
+        return None
+    u = current_user()
+    if u and u.get("is_admin"):
+        return None
+    return jsonify({"error": "This scanner is coming soon. It's available to admins only for now.", "locked": True}), 403
 
 
 @app.route("/api/admin/legacy_watchlist", methods=["GET"])
