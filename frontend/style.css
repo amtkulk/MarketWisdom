@@ -483,3 +483,7 @@ td .stk-links { display:flex; flex-wrap:nowrap; margin-left:0; margin-top:3px; }
 .nav-btn.nav-locked::after { content: ' 🔒'; font-size: 11px; }
 .feature-card.feature-locked { opacity: .6; }
 .feature-card.feature-locked:hover { transform: none; }
+
+/* "Scanners" heading in the side menu */
+.nav-section-label { margin:10px 0 2px; padding:10px 14px 2px; border-top:1px solid var(--border-color);
+  font-size:10.5px; font-weight:800; letter-spacing:1.5px; text-transform:uppercase; color:var(--text-secondary); }
