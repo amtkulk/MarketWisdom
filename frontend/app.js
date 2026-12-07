@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v84',
+    VERSION: 'v85',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -3470,17 +3470,14 @@ const app = {
                 <p style="color:var(--text-secondary);font-size:15px;max-width:560px;margin:0 auto">
                     Your personal market intelligence desk — live indices, fast stock research, screeners and Nifty analytics, in one place.
                 </p>
-                <div style="margin-top:22px">
-                    <a href="https://t.me/marketwisdom_official" target="_blank" style="display:inline-flex;align-items:center;gap:8px;background:#2AABEE;color:white;padding:10px 20px;border-radius:24px;text-decoration:none;font-weight:600;font-size:14px;box-shadow:0 4px 15px rgba(42,171,238,0.3)">
-                        <span style="font-size:18px">✈️</span> Join our official Telegram channel for live updates
-                    </a>
-                </div>
             </div>
 
             ${sectionLabel('Research & Analysis')}
             <div class="feature-grid">
-                ${card('#overview', '#34d399', '🧭', 'Stock Overview', 'A fast, accurate snapshot of any stock — live price, CAGR, RSI, fundamentals, shareholding, quarterly results and a 6-month chart.', 'Open Overview', true)}
+                ${card('#paper', '#4f46e5', '📝', 'Paper Trading', 'Practise with fake money at live prices: ₹5 lakh for stocks (delivery &amp; intraday), ₹10 lakh for F&amp;O with 49 strategies, and ₹10 lakh for commodities on MCX. Real broker charges and margin.', 'Start Paper Trading', true)}
                 ${card('#nifty', '#10b981', '📈', 'Nifty Analysis', "Nifty's 21-EMA & 200-DMA, RSI, day move, weekly/monthly PCR and a VIX-based expected range.", 'Analyze Trend')}
+                ${card('#global', '#f59e0b', '🌍', 'Global Market', "World indices, commodities and FX in separate tables, plus today's biggest moves and live market news.", 'View Markets')}
+                ${card('#overview', '#34d399', '🧭', 'Stock Overview', 'A fast, accurate snapshot of any stock — live price, CAGR, RSI, fundamentals, shareholding, quarterly results and a 6-month chart.', 'Open Overview', true)}
                 ${card('#master', '#fbbf24', '🏆', 'Master Screener', 'Ranks the Nifty 1000 on 12 technical + fundamental checks and returns the Top 10 with a full score breakdown.', 'Rank the Market', true)}
                 ${card('#smallmid', '#a78bfa', '💎', 'Small/Mid Master', 'Same 12-factor score, applied to the small &amp; mid-cap universe beyond the Nifty 1000. Higher risk, higher potential.', 'Rank Small/Mid', true)}
                 ${card('#microcap', '#f472b6', '🔬', 'Micro Cap Scanner', 'Micro caps under ₹2,000 Cr trading within 7% of their 52-week high — the tightest momentum coil, ranked by the same 12-factor score.', 'Scan Micro Caps', true)}
@@ -3494,7 +3491,6 @@ const app = {
 
             ${sectionLabel('Markets & News')}
             <div class="feature-grid">
-                ${card('#global', '#f59e0b', '🌍', 'Global Market', "World indices, commodities and FX in separate tables, plus today's biggest moves and live market news.", 'View Markets')}
                 ${card('#heatmap', '#10b981', '🗺️', 'Indices Heatmap', "Every live NSE index in one colour-coded grid — spot sector rotation and market breadth at a glance.", 'Open Heatmap', true)}
                 ${card('#reits', '#0d9488', '🏢', 'REITs & InvITs', 'All listed REITs &amp; InvITs with live price and dividend ex-dates — plus app-wide alerts when an ex-date is declared.', 'View Funds', true)}
                 ${card('#war-news', '#ef4444', '📰', 'War News', 'Live US–Iran and Russia–Ukraine headlines, newest first, in two columns.', 'Read News')}
@@ -3516,6 +3512,12 @@ const app = {
                     <a href="BROKER_AFFILIATE_LINK_1" target="_blank" rel="noopener sponsored" class="btn" style="padding:10px 18px;font-size:13px;text-decoration:none">Open with Zerodha →</a>
                     <a href="BROKER_AFFILIATE_LINK_2" target="_blank" rel="noopener sponsored" class="btn" style="padding:10px 18px;font-size:13px;text-decoration:none;background:var(--bg-card);border:1px solid var(--border-color);color:var(--text-primary)">Open with Upstox →</a>
                 </div>
+            </div>
+
+            <div style="text-align:center;margin:30px 0 6px">
+                <a href="https://t.me/marketwisdom_official" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:8px;background:#2AABEE;color:white;padding:10px 20px;border-radius:24px;text-decoration:none;font-weight:600;font-size:14px;box-shadow:0 4px 15px rgba(42,171,238,0.3)">
+                    <span style="font-size:18px">✈️</span> Join our official Telegram channel for live updates
+                </a>
             </div>
 
             <footer>Market Wisdom · For informational purposes only · Not investment advice<br>
