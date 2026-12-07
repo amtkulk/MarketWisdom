@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v85"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v86"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -3086,6 +3086,41 @@ def _nifty_extra_metrics(chart):
     return out
 
 
+def _nifty_session(chart):
+    """Today's Nifty session (open / high / low / last) for the Gann levels, which are built
+    from today's opening price. Angel One's exchange feed first (exact open from 9:15), else
+    Yahoo's daily candle if it already has today's bar. None before the market opens."""
+    from datetime import time as _dtime
+    now = datetime.utcnow() + timedelta(hours=5, minutes=30)
+    today = now.date()
+    if today.weekday() >= 5 or now.time() < _dtime(9, 15):
+        return None
+    try:
+        import angel
+        if angel.configured():
+            k = angel.spot_key("NIFTY")
+            q = angel.quotes([k]).get(k) if k else None
+            ok_day = True
+            ft = ((q or {}).get("time") or "").strip()
+            for fmt in ("%d-%b-%Y %H:%M:%S", "%d-%m-%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+                try:
+                    ok_day = datetime.strptime(ft, fmt).date() == today
+                    break
+                except ValueError:
+                    continue
+            if q and q.get("open") and ok_day:
+                return {"date": today.isoformat(), "open": round(q["open"], 2), "high": q.get("high"), "low": q.get("low"),
+                        "ltp": q.get("ltp"), "source": "Angel One (NSE feed)"}
+    except Exception as e:
+        print(f"[Nifty] session open via Angel: {e}")
+    bars = (chart or {}).get("ohlcv") or []
+    if bars and bars[-1].get("date") == today.isoformat() and bars[-1].get("open"):
+        b = bars[-1]
+        return {"date": b["date"], "open": b["open"], "high": b["high"], "low": b["low"],
+                "ltp": (chart or {}).get("current_price"), "source": "Yahoo Finance"}
+    return None
+
+
 @app.route("/api/nifty")
 def api_nifty():
     try:
@@ -3112,7 +3147,13 @@ def api_nifty():
 
         result = {}
         if chart:
+            chart = dict(chart)                  # don't write into the cached copy
             chart.update(_nifty_extra_metrics(chart))
+            try:
+                chart["session"] = _nifty_session(chart)
+            except Exception as e:
+                print(f"[Nifty] session: {e}")
+                chart["session"] = None
             result["chart"] = chart
             lv = _vix_levels_from(chart.get("current_price"), cur_vix, prv_vix)
             if lv:

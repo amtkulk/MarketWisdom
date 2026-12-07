@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v85',
+    VERSION: 'v86',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -4743,17 +4743,24 @@ const app = {
                         return { below: lv.filter(x => x < price).slice(-n),
                                  above: lv.filter(x => x > price).slice(0, n) };
                     };
-                    // Today's opening price = open of the latest daily candle.
+                    // Today's opening price comes from the server's "session" (Angel One's NSE feed,
+                    // or Yahoo's bar for today). Before 9:15 AM there is no open yet: the levels
+                    // are shown from the last close, marked provisional, and switch at the open.
+                    const sess = c.session || null;
                     const ohlc = (c.ohlcv && c.ohlcv.length) ? c.ohlcv[c.ohlcv.length - 1] : null;
-                    const openPx = (ohlc && ohlc.open) ? ohlc.open : c.current_price;
+                    const provisional = !(sess && sess.open);
+                    const openPx = !provisional ? sess.open : (ohlc && ohlc.close) || c.current_price;
                     const g = gann(openPx, 3);
                     if (g && (g.above.length || g.below.length)) {
                         const dist = (l) => { const d = l - openPx; return { pts: Math.round(d), pct: (d/openPx*100).toFixed(2) }; };
-                        const cur = c.current_price;
+                        const cur = provisional ? null : (sess.ltp || c.current_price);
                         const curVsOpen = cur ? (cur - openPx) : null;
+                        const dayHi = provisional ? null : (sess.high || cur), dayLo = provisional ? null : (sess.low || cur);
+                        const fmtDay = (iso) => { const p = String(iso || '').split('-').map(Number); return p.length === 3 ? new Date(p[0], p[1]-1, p[2]).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }) : ''; };
                         html += '<div class="card" style="border-top:3px solid #9333ea">';
                         html += '<div class="section-title" style="color:#9333ea">🧘 Gyaan Levels — Gann Square of 9 (from today’s open)</div>';
                         html += '<div style="font-size:11px;color:var(--text-secondary);margin:-6px 0 12px">Levels are fixed from <b>today’s opening price</b> and used as support/resistance through the session. 3 above (resistance) · 3 below (support). A decisive move above a resistance / below a support often continues to the next level.</div>';
+                        if (provisional) html += '<div style="font-size:12px;font-weight:700;color:#a16207;background:rgba(217,119,6,0.08);border-radius:8px;padding:8px 10px;margin-bottom:12px">⏳ The market hasn’t opened yet today. These levels are a preview from the last close ('+fmtDay(ohlc && ohlc.date)+'); they are rebuilt from today’s open after 9:15 AM.</div>';
                         // Open vs current summary strip
                         if (cur) {
                             const col = curVsOpen >= 0 ? 'var(--green)' : 'var(--red)';
@@ -4767,12 +4774,12 @@ const app = {
                         html += '<thead><tr style="text-align:left">'
                              + '<th style="padding:8px 12px;color:var(--text-secondary)">Zone</th>'
                              + '<th style="padding:8px 12px;text-align:right;color:var(--text-secondary)">Gyaan Level</th>'
-                             + '<th style="padding:8px 12px;text-align:right;color:var(--text-secondary)">From Open</th>'
+                             + '<th style="padding:8px 12px;text-align:right;color:var(--text-secondary)">'+(provisional ? 'From close' : 'From Open')+'</th>'
                              + '<th style="padding:8px 12px;text-align:right;color:var(--text-secondary)">%</th></tr></thead><tbody>';
                         g.above.slice().reverse().forEach((l, i) => {
                             const rnk = g.above.length - i;
                             const d = dist(l);
-                            const hit = (cur && cur >= l) ? ' <span title="price has reached this level" style="font-size:10px">✓</span>' : '';
+                            const hit = (dayHi && dayHi >= l) ? ' <span title="the day’s high has reached this level" style="font-size:10px">✓</span>' : '';
                             html += '<tr style="border-top:1px solid rgba(15,23,42,0.06)">'
                                  + '<td style="padding:9px 12px;font-weight:700;color:var(--red)">R'+rnk+' · Resistance</td>'
                                  + '<td style="padding:9px 12px;text-align:right;font-weight:800;color:var(--text-primary)">'+l.toLocaleString('en-IN')+hit+'</td>'
@@ -4780,14 +4787,14 @@ const app = {
                                  + '<td style="padding:9px 12px;text-align:right;color:var(--red)">+'+d.pct+'%</td></tr>';
                         });
                         html += '<tr style="background:rgba(147,51,234,0.08)">'
-                             + '<td style="padding:11px 12px;font-weight:800;color:#9333ea">● Today’s Open</td>'
+                             + '<td style="padding:11px 12px;font-weight:800;color:#9333ea">● '+(provisional ? 'Last close (preview)' : 'Today’s Open')+'</td>'
                              + '<td style="padding:11px 12px;text-align:right;font-weight:800;color:#9333ea">'+Number(openPx).toLocaleString('en-IN')+'</td>'
                              + '<td style="padding:11px 12px;text-align:right;color:var(--text-secondary)">0</td>'
                              + '<td style="padding:11px 12px;text-align:right;color:var(--text-secondary)">—</td></tr>';
                         g.below.slice().reverse().forEach((l, i) => {
                             const rnk = i + 1;
                             const d = dist(l);
-                            const hit = (cur && cur <= l) ? ' <span title="price has reached this level" style="font-size:10px">✓</span>' : '';
+                            const hit = (dayLo && dayLo <= l) ? ' <span title="the day’s low has reached this level" style="font-size:10px">✓</span>' : '';
                             html += '<tr style="border-top:1px solid rgba(15,23,42,0.06)">'
                                  + '<td style="padding:9px 12px;font-weight:700;color:var(--green)">S'+rnk+' · Support</td>'
                                  + '<td style="padding:9px 12px;text-align:right;font-weight:800;color:var(--text-primary)">'+l.toLocaleString('en-IN')+hit+'</td>'
@@ -4795,7 +4802,7 @@ const app = {
                                  + '<td style="padding:9px 12px;text-align:right;color:var(--green)">'+d.pct+'%</td></tr>';
                         });
                         html += '</tbody></table></div>';
-                        html += '<div style="font-size:10.5px;color:var(--text-secondary);margin-top:10px;font-style:italic">Gann Square-of-9 levels (45° cross) fixed from today’s open. A ✓ means price has already reached that level today. A mechanical support/resistance aid — not investment advice.</div>';
+                        html += '<div style="font-size:10.5px;color:var(--text-secondary);margin-top:10px;font-style:italic">Gann Square-of-9 levels (45° cross) fixed from today’s open'+(sess && sess.source ? ' ('+sess.source+')' : '')+'. A ✓ means the day’s high/low has already reached that level. A mechanical support/resistance aid — not investment advice.</div>';
                         html += '</div>';
                     }
                 }
@@ -4881,9 +4888,9 @@ const app = {
                 }
 
                 // ── Gann Square of 9 — angle levels (45°–360°) at the bottom ──
-                // Anchored to the PREVIOUS SESSION'S CLOSE (not the live price): the levels are
-                // known before the open and stay fixed all session, so they can be planned and
-                // traded against. After 3:30 pm IST the next session's levels (from today's
+                // Anchored to TODAY'S OPENING PRICE: fixed at 9:15 AM and unchanged all session.
+                // Before the open there is no open yet, so a preview is built from the last close
+                // (marked provisional). After 3:30 PM a preview for the next session (from today's
                 // close) can be viewed too. level = (√anchor ± angle/360)²; 90/180/270/360 are
                 // the stronger cardinal angles.
                 if (data.chart && data.chart.ohlcv && data.chart.ohlcv.length >= 2) {
@@ -4896,15 +4903,20 @@ const app = {
                         hmIST = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false });
                     } catch (e) {}
                     const fmtD = (iso) => { const p = String(iso || '').split('-').map(Number); return p.length === 3 ? new Date(p[0], p[1]-1, p[2]).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }) : iso; };
-                    const liveToday = last.date === todayIST;          // today's candle exists → session today
+                    const sess = data.chart.session || null;           // today's open from the server (Angel / Yahoo)
+                    const liveToday = !!(sess && sess.open);
                     const closedToday = liveToday && hmIST >= '15:30';
-                    // Views: 'today' = this session (anchor = previous close), 'next' = next session (anchor = latest close)
+                    const lastClose = (liveToday && last.date === todayIST) ? last.close : (liveToday ? (sess.ltp || last.close) : last.close);
+                    const lastCloseDate = liveToday ? todayIST : last.date;
+                    // Views: 'today' = this session (anchor = today's open); 'next' = preview for the
+                    // next session from the latest close, until that session's open is known.
                     const views = {};
                     if (liveToday) {
-                        views.today = { anchor: prev.close, anchorDate: prev.date, label: 'Today’s session', hi: last.high, lo: last.low, now: data.chart.current_price, live: true };
-                        if (closedToday) views.next = { anchor: last.close, anchorDate: last.date, label: 'Next session', now: last.close, live: false };
+                        views.today = { anchor: sess.open, anchorDate: todayIST, anchorLabel: 'Today’s open', label: 'Today’s session',
+                                        hi: sess.high || last.high, lo: sess.low || last.low, now: sess.ltp || data.chart.current_price, live: true };
+                        if (closedToday) views.next = { anchor: lastClose, anchorDate: lastCloseDate, anchorLabel: 'Close (preview)', label: 'Next session (preview)', now: lastClose, live: false, provisional: true };
                     } else {
-                        views.next = { anchor: last.close, anchorDate: last.date, label: 'Next session', now: last.close, live: false };
+                        views.next = { anchor: last.close, anchorDate: last.date, anchorLabel: 'Last close (preview)', label: 'Before today’s open (preview)', now: last.close, live: false, provisional: true };
                     }
                     const order = ['today', 'next'].filter(k => views[k]);
                     let gView = null;
@@ -4931,7 +4943,7 @@ const app = {
                         if (v.live && now) {
                             const chg = now - v.anchor, col = chg >= 0 ? 'var(--green)' : 'var(--red)', sg = chg >= 0 ? '+' : '';
                             h += '<div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:12px;font-size:12.5px">'
-                               + '<span style="color:var(--text-secondary)">Prev close: <b style="color:var(--text-primary)">'+Number(v.anchor).toLocaleString('en-IN')+'</b></span>'
+                               + '<span style="color:var(--text-secondary)">Today’s open: <b style="color:var(--text-primary)">'+Number(v.anchor).toLocaleString('en-IN')+'</b></span>'
                                + '<span style="color:var(--text-secondary)">Now: <b style="color:var(--text-primary)">'+now.toLocaleString('en-IN')+'</b> <span style="color:'+col+';font-weight:700">('+sg+Math.round(chg)+')</span></span>'
                                + (r1 && s1 ? '<span style="color:var(--text-secondary)">Between <b style="color:var(--green)">'+s1.px.toLocaleString('en-IN')+'</b> ('+nm(s1)+') and <b style="color:var(--red)">'+r1.px.toLocaleString('en-IN')+'</b> ('+nm(r1)+')</span>' : '')
                                + '</div>';
@@ -4947,7 +4959,7 @@ const app = {
                                 h += '<tr style="background:rgba(79,70,229,0.08)"><td colspan="3" style="padding:7px 12px;font-weight:800;color:var(--text-accent)">▶ Nifty now '+now.toLocaleString('en-IN')+'</td></tr>';
                             }
                             if (r.side === 'A') {
-                                h += '<tr style="border-top:1px solid rgba(15,23,42,0.06);background:rgba(14,165,233,0.10)"><td style="padding:10px 12px;font-weight:800;color:#0284c7">● '+(v.live ? 'Previous close' : 'Close')+' · '+esc(fmtD(v.anchorDate))+' (base)</td>'
+                                h += '<tr style="border-top:1px solid rgba(15,23,42,0.06);background:rgba(14,165,233,0.10)"><td style="padding:10px 12px;font-weight:800;color:#0284c7">● '+esc(v.anchorLabel)+' · '+esc(fmtD(v.anchorDate))+' (base)</td>'
                                    + '<td style="padding:10px 12px;text-align:right;font-weight:800;color:#0284c7">'+Number(r.px).toLocaleString('en-IN')+'</td>'
                                    + '<td style="padding:10px 12px;text-align:right;color:var(--text-secondary)">'+(v.live && now ? (r.px - now >= 0 ? '+' : '')+Math.round(r.px - now) : '0')+'</td></tr>';
                                 return;
@@ -4970,12 +4982,12 @@ const app = {
 
                     html += '<div class="card" style="border-top:3px solid #0ea5e9;margin-top:4px" id="gann-card">';
                     html += '<div class="section-title" style="color:#0ea5e9">📐 Gann Square of 9 — Angle Levels</div>';
-                    html += '<div style="font-size:12px;color:var(--text-secondary);margin:-6px 0 10px">Square-of-9 angle levels, <code>level = (√base ± angle/360)²</code>, built from the <b>previous session’s close</b>, so they are known before the open and <b>stay fixed all day</b>. The <b>90°, 180°, 270°, 360°</b> (cardinal ★) angles are the stronger levels; a ✓ means the level was touched today (day high/low).</div>';
+                    html += '<div style="font-size:12px;color:var(--text-secondary);margin:-6px 0 10px">Square-of-9 angle levels, <code>level = (√base ± angle/360)²</code>, built from <b>today’s opening price</b> (fixed at 9:15 AM) and they <b>stay fixed all day</b>. Before the open, a preview from the last close is shown. The <b>90°, 180°, 270°, 360°</b> (cardinal ★) angles are the stronger levels; a ✓ means the level was touched today (day high/low).</div>';
                     if (order.length > 1) {
                         html += '<div id="gann-tabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">' + order.map(k =>
                             '<button class="rs-pill'+(k === gView ? ' active' : '')+'" data-g="'+k+'">'+esc(views[k].label)+' · base '+Number(views[k].anchor).toLocaleString('en-IN')+'</button>').join('') + '</div>';
                     } else if (gView === 'next') {
-                        html += '<div style="font-size:12px;font-weight:700;color:#0284c7;margin-bottom:10px">Levels for the next session, from the last close ('+esc(fmtD(views.next.anchorDate))+').</div>';
+                        html += '<div style="font-size:12px;font-weight:700;color:#a16207;background:rgba(217,119,6,0.08);border-radius:8px;padding:8px 10px;margin-bottom:10px">⏳ The market hasn’t opened yet today. This is a preview from the last close ('+esc(fmtD(views.next.anchorDate))+'); the levels are rebuilt from today’s open after 9:15 AM.</div>';
                     }
                     html += '<div id="gann-body">'+ladderHtml(views[gView])+'</div>';
                     html += '<div style="font-size:10.5px;color:var(--text-secondary);margin-top:10px;font-style:italic">How traders use it: a sustained move (e.g. a 15-min close) above a resistance often extends to the next one; failure at a cardinal level is a common reversal spot. Best combined with price action, VWAP, OI &amp; volume. Mathematical reference levels — not investment advice.</div>';
