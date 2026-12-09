@@ -153,6 +153,12 @@ def parse_nt_table(html, kind=None):
             name = clean_name(col("company", "ipo name", "name"))
             if not name:
                 continue
+            link = None
+            for a in tr.find_all("a", href=True):
+                h = a["href"]
+                if "/ipo/" in h and "gmp" not in h:
+                    link = h if h.startswith("http") else "https://www.niftytrader.in" + (h if h.startswith("/") else "/" + h)
+                    break
             gmp = num(col("gmp"))
             est_txt = col("est") or ""
             est = None
@@ -171,7 +177,7 @@ def parse_nt_table(html, kind=None):
                 "issue_size_cr": size, "lot": int(num(col("lot")) or 0) or None,
                 "open": pdate(col("open")), "close": pdate(col("close")),
                 "allotment": pdate(col("allot")), "listing": pdate(col("listing", skip="est")),
-                "nt_status": col("status"),
+                "nt_status": col("status"), "nt_url": link,
             })
         if out:
             break
@@ -237,7 +243,265 @@ def fetch_nse():
     return rows, errs
 
 
+# ── issue split (fresh vs OFS) from NiftyTrader's IPO page ─────────────────
+
+def slug_url(name):
+    return "https://www.niftytrader.in/ipo/" + re.sub(r"[^a-z0-9]+", "-", clean_name(name).lower()).strip("-") + "-ipo"
+
+
+def parse_nt_detail(html):
+    """'Fresh Issue 2,56,41,025 shares ₹900.00 Cr' / 'Offer for Sale … ₹283.57 Cr' → {fresh_cr, ofs_cr, total_cr}."""
+    from bs4 import BeautifulSoup
+    txt = re.sub(r"\s+", " ", BeautifulSoup(html, "html.parser").get_text(" ", strip=True))
+    out = {}
+    for key, pat in (("fresh_cr", r"Fresh Issue"), ("ofs_cr", r"Offer for Sale|OFS"), ("total_cr", r"Total Issue")):
+        for m in re.finditer(pat, txt, flags=re.I):
+            seg = txt[m.end():m.end() + 90]
+            a = re.search(r"₹\s*([\d,]+\.?\d*)\s*(Cr|crore)", seg, flags=re.I)
+            if a:
+                out[key] = float(a.group(1).replace(",", ""))
+                break
+    if "fresh_cr" in out and "ofs_cr" not in out and re.search(r"(no|nil)\s+(offer for sale|ofs)|fresh issue only|entirely (a )?fresh", txt, re.I):
+        out["ofs_cr"] = 0.0
+    if "ofs_cr" in out and "fresh_cr" not in out and re.search(r"(no|nil)\s+fresh|offer for sale only|entirely (an )?(offer for sale|ofs)", txt, re.I):
+        out["fresh_cr"] = 0.0
+    if out.get("total_cr") and "fresh_cr" in out and "ofs_cr" not in out and out["total_cr"] - out["fresh_cr"] >= 0:
+        out["ofs_cr"] = round(out["total_cr"] - out["fresh_cr"], 2)
+    return out
+
+
+def fetch_nt_details(items, limit=8):
+    """Fill fresh/OFS for current IPOs that don't have it (re-check every 12 h)."""
+    done, errs = 0, []
+    now = time.time()
+    for it in items:
+        if done >= limit:
+            break
+        if status_of(it) not in ("open", "upcoming", "closed"):
+            continue
+        m = it.setdefault("money", {})
+        if m.get("fresh_cr") is not None and m.get("ofs_cr") is not None:
+            continue
+        if now - m.get("nt_tried", 0) < 12 * 3600:
+            continue
+        m["nt_tried"] = now
+        done += 1
+        for url in dict.fromkeys([it.get("nt_url"), slug_url(it["name"])]):
+            if not url:
+                continue
+            try:
+                d = parse_nt_detail(_http(url))
+                if d.get("fresh_cr") is not None or d.get("ofs_cr") is not None:
+                    for k, v in d.items():
+                        m[k] = v
+                    m["split_src"] = "nt"
+                    break
+            except Exception as e:
+                errs.append("%s: %s" % (url.rsplit("/", 1)[-1], str(e).splitlines()[0][:50]))
+    return done, errs
+
+
+# ── category-wise subscription ─────────────────────────────────────────────
+
+SUB_KEYS = ("qib", "nii", "bnii", "snii", "retail", "emp", "total")
+
+
+def _cat(label):
+    l = (label or "").lower()
+    if "qualified" in l or re.search(r"\bqib", l):
+        return "qib"
+    if "employee" in l:
+        return "emp"
+    if "retail" in l or re.search(r"\brii\b", l):
+        return "retail"
+    if "non institutional" in l or "non-institutional" in l or re.search(r"\b[bs]?nii\b|\bhni", l) or "bidders with" in l:
+        if re.search(r"more than|above|> ?(rs|₹)|bnii|big", l):
+            return "bnii"
+        if re.search(r"up ?to|upto|between|less than|< ?(rs|₹)|snii|small", l):
+            return "snii"
+        return "nii"
+    if l.strip().startswith("total") or "total" == l.strip():
+        return "total"
+    return None
+
+
+def parse_nse_category(d):
+    rows = d.get("dataList") or d.get("data") or [] if isinstance(d, dict) else d or []
+    out = {}
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        k = _cat(r.get("category") or r.get("categoryName") or "")
+        if not k or k in out:
+            continue
+        v = None
+        for f in ("noOfTotalMeant", "noOfTimesSubscribed", "subscriptionTimes", "times"):
+            if r.get(f) not in (None, "", "-"):
+                v = num(r.get(f))
+                break
+        if v is None:
+            off, bid = num(r.get("noOfShareOffered") or r.get("noOfSharesOffered")), num(r.get("noOfSharesBid") or r.get("noOfShareBid"))
+            if off and bid is not None:
+                v = round(bid / off, 2)
+        if v is not None:
+            out[k] = v
+    if out:
+        t = (d.get("updateTime") or d.get("timestamp") or "") if isinstance(d, dict) else ""
+        out["as_of"] = _nice_time(t) or now_ist().strftime("%-d %b, %I:%M %p")
+    return out
+
+
+def _nice_time(t):
+    t = str(t or "").strip()
+    for f in ("%d-%b-%Y %H:%M:%S", "%d-%b-%Y %H:%M", "%d-%m-%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+        try:
+            d = dt.datetime.strptime(t, f)
+            return "%d %s, %s" % (d.day, d.strftime("%b"), d.strftime("%I:%M %p").lstrip("0"))
+        except ValueError:
+            pass
+    return t[:40]
+
+
+def fetch_nse_subs(items):
+    g = _state.get("nse_get")
+    got, errs = 0, []
+    if not g:
+        return got, errs
+    today = now_ist().date().isoformat()
+    for it in items:
+        if not it.get("symbol") or status_of(it) != "open" and it.get("close") != today:
+            continue
+        try:
+            d = g("/api/ipo-active-category?symbol=" + str(it["symbol"]))
+            s = parse_nse_category(d) if d else {}
+            if s.get("total") is not None or len(s) > 2:
+                set_subs(it, s, "nse")
+                got += 1
+        except Exception as e:
+            errs.append(str(e)[:60])
+    return got, errs
+
+
+def set_subs(it, s, src):
+    """Keep the newest category-wise figures. During bidding the numbers only go up, so a lower
+    total (a stale search result) is ignored."""
+    cur = it.get("subs") or {}
+    new = {k: s[k] for k in SUB_KEYS if s.get(k) is not None and s[k] >= 0}
+    if not new:
+        return False
+    if new.get("total") is None and len(new) < 3:
+        return False
+    if cur.get("total") is not None and new.get("total") is not None and new["total"] < cur["total"] * 0.98:
+        return False                      # went backwards: an older figure
+    new["as_of"] = s.get("as_of") or now_ist().strftime("%d %b, %I:%M %p")
+    new["src"] = src
+    new["day"] = now_ist().date().isoformat()
+    it["subs"] = new
+    if new.get("total") is not None:
+        it["subs_total"] = new["total"]
+    if new.get("retail") is not None:
+        it["subs_retail"] = new["retail"]
+    return True
+
+
 # ── source 3: Gemini + Google Search ───────────────────────────────────────
+
+def _gemini(prompt):
+    """(parsed JSON, errors) from Gemini with Google Search."""
+    if not os.environ.get("GEMINI_API_KEY", "").strip():
+        return None, ["no GEMINI_API_KEY"]
+    from google import genai
+    from google.genai import types
+    client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY", "").strip())
+    errs = []
+    for model in MODELS:
+        try:
+            cfg = types.GenerateContentConfig(temperature=0, tools=[types.Tool(google_search=types.GoogleSearch())])
+            resp = client.models.generate_content(model=model, contents=prompt, config=cfg)
+            arr = _json_from(resp.text)
+            if arr is not None:
+                return arr, errs
+            errs.append(model + ": no JSON")
+        except Exception as e:
+            errs.append("%s: %s" % (model, str(e).splitlines()[0][:80]))
+    return None, errs
+
+
+KINDS = ("debt", "expansion", "working_capital", "lending", "acquisition", "general", "other")
+
+
+def fetch_ai_money(items, limit=6):
+    """Objects of the issue + who is selling, from the prospectus (once per IPO; retried every 6 h if missing)."""
+    now = time.time()
+    want = [it for it in items if status_of(it) in ("open", "upcoming", "closed")
+            and not (it.get("money") or {}).get("objects") and now - (it.get("money") or {}).get("ai_tried", 0) >= 6 * 3600][:limit]
+    if not want:
+        return 0, []
+    for it in want:
+        it.setdefault("money", {})["ai_tried"] = now
+    prompt = (
+        "For each of these Indian IPOs, use Google Search to read the red herring prospectus summary "
+        "(Objects of the Issue, issue structure): %s.\n"
+        "Reply with ONLY a JSON array, one object per IPO: {\"name\": ..., \"fresh_cr\": fresh issue size in ₹ crore "
+        "(0 if none), \"ofs_cr\": offer-for-sale size in ₹ crore (0 if none), \"sellers\": who sells in the OFS in at most "
+        "8 words (e.g. 'Promoters and private equity investor XYZ') or null, \"objects\": [{\"what\": plain English, at most "
+        "8 words, \"cr\": ₹ crore or null, \"kind\": one of %s}] (at most 4, biggest first; 'general' for general "
+        "corporate purposes)}. Use null when you can't find it; do not guess numbers."
+        % ("; ".join(it["name"] + (" (%s)" % it["type"] if it.get("type") else "") for it in want), ", ".join(KINDS)))
+    arr, errs = _gemini(prompt)
+    got = 0
+    for d in arr if isinstance(arr, list) else []:
+        if not isinstance(d, dict) or not d.get("name"):
+            continue
+        it = next((x for x in want if same(x["name"], clean_name(d["name"]))), None)
+        if not it:
+            continue
+        m = it["money"]
+        objs = []
+        for o in (d.get("objects") or [])[:4]:
+            if isinstance(o, dict) and o.get("what"):
+                k = str(o.get("kind") or "other").lower().strip()
+                objs.append({"what": str(o["what"]).strip()[:70], "cr": num(o.get("cr")), "kind": k if k in KINDS else "other"})
+        if objs:
+            m["objects"] = objs
+        if d.get("sellers"):
+            m["sellers"] = str(d["sellers"]).strip()[:70]
+        for k in ("fresh_cr", "ofs_cr"):
+            v = num(d.get(k))
+            if v is not None and m.get(k) is None:
+                m[k] = v
+                m["split_src"] = m.get("split_src") or "ai"
+        got += 1
+    return got, errs
+
+
+def fetch_ai_subs(items):
+    """Latest category-wise subscription for IPOs being bid on now (or that closed today)."""
+    today = now_ist().date().isoformat()
+    want = [it for it in items if status_of(it) == "open" or (it.get("close") == today)]
+    want = [it for it in want if (it.get("subs") or {}).get("src") != "nse" or (it.get("subs") or {}).get("day") != today]
+    if not want:
+        return 0, []
+    prompt = (
+        "Today is %s (India). Using Google Search (Chittorgarh, NSE/BSE, Moneycontrol, Economic Times), give the LATEST "
+        "category-wise subscription status of these IPOs: %s.\n"
+        "Reply with ONLY a JSON array: {\"name\": ..., \"as_of\": e.g. 'Dec 9, 5:00 PM (Day 1)', \"qib\": times subscribed "
+        "by QIBs excluding anchor, \"nii\": NII/HNI total, \"bnii\": big NII (above ₹10 lakh), \"snii\": small NII "
+        "(₹2-10 lakh), \"retail\": retail, \"emp\": employee, \"total\": overall}. Numbers are 'times' (e.g. 2.35). "
+        "Use null for a category with no reservation or no data yet; if bidding has not started, all null. Do not guess."
+        % (now_ist().strftime("%d %B %Y %I:%M %p"), "; ".join(it["name"] + " IPO" for it in want)))
+    arr, errs = _gemini(prompt)
+    got = 0
+    for d in arr if isinstance(arr, list) else []:
+        if not isinstance(d, dict) or not d.get("name"):
+            continue
+        it = next((x for x in want if same(x["name"], clean_name(d["name"]))), None)
+        if it and set_subs(it, {k: num(d.get(k)) for k in SUB_KEYS} | {"as_of": str(d.get("as_of") or "")[:40] or None}, "ai"):
+            got += 1
+    return got, errs
+
+
+# ── Gemini: the list itself (fallback) and one-line descriptions ───────────
 
 def _json_from(text):
     text = (text or "").replace("```json", "").replace("```", "")
@@ -324,7 +588,7 @@ def _save(store):
 
 
 FIELDS = ("type", "exchange", "price_low", "price_high", "lot", "issue_size_cr", "open", "close", "allotment", "listing",
-          "gmp", "est_listing", "subs_total", "subs_retail", "about", "symbol")
+          "gmp", "est_listing", "subs_total", "subs_retail", "about", "symbol", "nt_url")
 
 
 def merge(items, rows, src, prefer=()):
@@ -413,6 +677,20 @@ def refresh(force_ai=False, allow_ai=True):
         need = [i["name"] for i in items if status_of(i) in ("open", "upcoming", "closed") and (not i.get("about") or not i.get("price_low"))]
         ai_due = force_ai or allow_ai and time.time() - store.get("ai_at", 0) >= AI_EVERY or (need and time.time() - store.get("ai_at", 0) >= 3600) \
             or (not nt and not nse and time.time() - store.get("ai_at", 0) >= 1800)
+        _, det_err = fetch_nt_details(items)
+        nse_subs, nse_sub_err = fetch_nse_subs(items)
+        if det_err:
+            srcs["niftytrader_detail"] = {"ok": False, "err": det_err[:3], "at": now_ist().strftime("%d %b %H:%M")}
+        srcs["nse_subscription"] = {"ok": bool(nse_subs), "rows": nse_subs, "err": nse_sub_err[:2], "at": now_ist().strftime("%d %b %H:%M")}
+        if allow_ai or force_ai:
+            n = now_ist()
+            if (force_ai or time.time() - store.get("ai_subs_at", 0) >= 3600) and dt.time(10, 0) <= n.time() <= dt.time(20, 30):
+                g, e = fetch_ai_subs(items)
+                store["ai_subs_at"] = time.time()
+                srcs["ai_subscription"] = {"ok": not e or bool(g), "rows": g, "err": e[:2], "at": n.strftime("%d %b %H:%M")}
+            g, e = fetch_ai_money(items)
+            if g or e:
+                srcs["ai_money"] = {"ok": bool(g), "rows": g, "err": e[:2], "at": n.strftime("%d %b %H:%M")}
         if ai_due and (allow_ai or force_ai):
             ai, ai_err = fetch_ai(need or [i["name"] for i in items][:25])
             if not nt:                 # nothing better: take its whole list
@@ -504,6 +782,25 @@ def view(store=None):
             x["gmp_prev"] = prev[-1]
             x["gmp_change"] = round(x["gmp"] - prev[-1], 2)
         x["gmp_trend"] = [v for _, v in h]
+        sb = it.get("subs") or {}
+        if sb:
+            x["subs"] = {k: sb.get(k) for k in SUB_KEYS + ("as_of", "src")}
+            r = sb.get("retail")
+            if r and r > 1:
+                x["retail_chance"] = max(2, round(r))          # retail lots go by lottery: ≈ 1 in N
+        m = it.get("money") or {}
+        fr, of = m.get("fresh_cr"), m.get("ofs_cr")
+        if fr is not None or of is not None or m.get("objects"):
+            mm = {"fresh_cr": fr, "ofs_cr": of, "objects": m.get("objects") or [], "sellers": m.get("sellers")}
+            if fr is not None and of is not None and fr + of > 0:
+                mm["fresh_pct"] = round(fr / (fr + of) * 100)
+                p = mm["fresh_pct"]
+                mm["verdict"] = ("All new money for the company" if p >= 99 else
+                                 "Mostly new money for the company" if p >= 65 else
+                                 "Part new money, part shareholders selling" if p > 35 else
+                                 "Mostly existing shareholders selling" if p > 0 else
+                                 "Only existing shareholders selling — the company gets no money")
+            x["money"] = mm
         x["gmp_src"] = (it.get("src") or {}).get("gmp")
         out.append(x)
     order = {"open": 0, "upcoming": 1, "closed": 2, "listed": 3}

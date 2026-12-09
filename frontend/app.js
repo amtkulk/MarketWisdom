@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v88',
+    VERSION: 'v89',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -1878,6 +1878,8 @@ const app = {
                 <b style="color:var(--text-primary)">How to read this</b><br>
                 <b>GMP +₹25</b> means people in the grey market are paying ₹25 above the issue price, so the expected listing price is the issue price + ₹25. It is only a sentiment indicator: it is unofficial and unregulated, changes daily, and is often wrong — it can fall sharply just before listing.<br>
                 <b>Min investment</b> = 1 lot at the top of the price band (retail investors usually apply at the top price). <b>Subscribed 3×</b> = bids for 3 times the shares on offer; heavy oversubscription lowers your chance of allotment.<br>
+                <b>QIB</b> = big institutions (mutual funds, insurers, foreign funds) — the "smart money", usually bidding on the last day. <b>HNI / NII</b> = wealthy individuals and companies bidding above ₹2 lakh. <b>Retail</b> = individuals up to ₹2 lakh. Strong QIB demand is generally read as the best sign.<br>
+                <b>Where the money goes:</b> in a <b>fresh issue</b> the company creates new shares and keeps the money (to repay loans, expand, etc.). In an <b>offer for sale (OFS)</b> existing owners — promoters or early investors — sell their shares and take the money; the company gets nothing from that part.<br>
                 <b>SME</b> IPOs are small companies with large minimum lots (often ₹1–2.5 lakh) and thinner trading after listing; they carry more risk.<br>
                 <span style="font-size:11.5px">Data: NiftyTrader (GMP, dates, lots), NSE (price band, subscription) and Google Search. Not investment advice — read the company's red herring prospectus before applying.</span>
                 <span id="ipo-src" style="display:block;font-size:11.5px;margin-top:4px"></span>
@@ -1922,6 +1924,55 @@ const app = {
         };
         const DEM = { 'Very strong': ['var(--green)', 'rgba(22,163,74,0.12)'], 'Strong': ['var(--green)', 'rgba(22,163,74,0.08)'], 'Moderate': ['#a16207', 'rgba(161,98,7,0.10)'], 'Flat': ['var(--text-secondary)', 'rgba(15,23,42,0.06)'], 'Weak (below issue price)': ['var(--red)', 'rgba(220,38,38,0.08)'] };
 
+        const lbl = 'font-size:10.5px;color:var(--text-secondary);font-weight:700;letter-spacing:.04em';
+        // bar for "times subscribed": 1× (fully subscribed) sits at 35%, 100× fills the bar
+        const subW = v => v <= 0 ? 0 : v < 1 ? v * 35 : 35 + 65 * Math.min(1, Math.log10(v) / 2);
+        const subsBlock = (x) => {
+            const sb = x.subs; if (!sb) return '';
+            const row = (lab, v, extra) => (v === null || v === undefined) ? '' :
+                '<div style="display:grid;grid-template-columns:96px 1fr 52px;gap:8px;align-items:center;margin-top:5px">'
+                + '<div style="font-size:12px">' + lab + '</div>'
+                + '<div style="position:relative;height:8px;border-radius:4px;background:rgba(15,23,42,0.07)"><div style="position:absolute;left:0;top:0;bottom:0;width:' + subW(v).toFixed(1) + '%;border-radius:4px;background:' + (v >= 1 ? 'var(--green)' : '#d97706') + '"></div>'
+                + '<div title="1× = fully subscribed" style="position:absolute;left:35%;top:-2px;bottom:-2px;width:1px;background:var(--text-secondary);opacity:.5"></div></div>'
+                + '<div style="font-size:12.5px;font-weight:800;text-align:right">' + n(v, v >= 100 ? 0 : v >= 10 ? 1 : 2) + '×</div>'
+                + (extra ? '<div></div><div style="grid-column:2 / 4;font-size:10.5px;color:var(--text-secondary);margin-top:-3px">' + extra + '</div>' : '') + '</div>';
+            const big = sb.bnii !== null && sb.bnii !== undefined, small = sb.snii !== null && sb.snii !== undefined;
+            let h = '<div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border-color)">'
+                + '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><span style="' + lbl + '">SUBSCRIPTION</span>'
+                + (sb.total !== null && sb.total !== undefined ? '<span style="font-size:13px"><b style="font-size:15px;color:' + (sb.total >= 1 ? 'var(--green)' : '#b45309') + '">' + n(sb.total, 2) + '×</b> overall</span>' : '') + '</div>'
+                + row('QIB <span style="color:var(--text-secondary);font-size:10.5px">institutions</span>', sb.qib)
+                + row('HNI / NII', sb.nii !== null && sb.nii !== undefined ? sb.nii : (big ? sb.bnii : null), big || small ? [big ? 'above ₹10 L: ' + n(sb.bnii, 2) + '×' : '', small ? '₹2–10 L: ' + n(sb.snii, 2) + '×' : ''].filter(Boolean).join(' · ') : '')
+                + row('Retail <span style="color:var(--text-secondary);font-size:10.5px">up to ₹2 L</span>', sb.retail)
+                + row('Employees', sb.emp);
+            h += '<div style="font-size:10.5px;color:var(--text-secondary);margin-top:6px">'
+                + (x.retail_chance ? '🎟️ Retail allotment is a lottery: roughly <b>1 in ' + x.retail_chance + '</b> applicants get a lot. ' : (sb.retail !== null && sb.retail !== undefined && sb.retail < 1 ? '🎟️ Retail not fully subscribed yet: every retail applicant should get a lot so far. ' : ''))
+                + (sb.as_of ? 'As of ' + esc(sb.as_of) + '.' : '') + '</div></div>';
+            return h;
+        };
+        const KIND = { debt: '💳', expansion: '🏭', working_capital: '🔄', lending: '🏦', acquisition: '🤝', general: '🏢', other: '📌' };
+        const moneyBlock = (x) => {
+            const m = x.money; if (!m) return '';
+            const has = m.fresh_cr !== null && m.fresh_cr !== undefined && m.ofs_cr !== null && m.ofs_cr !== undefined && (m.fresh_cr + m.ofs_cr) > 0;
+            if (!has && !(m.objects || []).length) return '';
+            let h = '<div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border-color)"><div style="' + lbl + '">WHERE THE MONEY GOES</div>';
+            if (has) {
+                const p = m.fresh_pct;
+                h += '<div style="font-size:12.5px;font-weight:700;margin-top:4px">' + esc(m.verdict || '') + '</div>'
+                    + '<div style="display:flex;height:10px;border-radius:5px;overflow:hidden;margin-top:6px;background:rgba(15,23,42,0.08)">'
+                    + (p > 0 ? '<div style="width:' + p + '%;background:var(--text-accent)"></div>' : '') + (p < 100 ? '<div style="width:' + (100 - p) + '%;background:#94a3b8"></div>' : '') + '</div>'
+                    + '<div style="display:flex;justify-content:space-between;gap:8px;font-size:11px;margin-top:4px;flex-wrap:wrap">'
+                    + '<span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--text-accent)"></span> New shares (to company): <b>' + (m.fresh_cr ? '₹' + n(m.fresh_cr, 0) + ' Cr' : 'none') + '</b></span>'
+                    + '<span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:#94a3b8"></span> Shareholders selling (OFS): <b>' + (m.ofs_cr ? '₹' + n(m.ofs_cr, 0) + ' Cr' : 'none') + '</b></span></div>';
+                if (m.ofs_cr > 0 && m.sellers) h += '<div style="font-size:11px;color:var(--text-secondary);margin-top:3px">Selling: ' + esc(m.sellers) + ' — this money goes to them, not the company.</div>';
+            }
+            const objs = (m.objects || []).slice(0, 3);
+            if (objs.length && !(has && !m.fresh_cr)) {
+                h += '<div style="font-size:11.5px;color:var(--text-secondary);margin-top:7px">The company will use its share for:</div>'
+                    + objs.map(o => '<div style="font-size:12.5px;margin-top:3px;display:flex;gap:6px"><span>' + (KIND[o.kind] || '📌') + '</span><span style="flex:1">' + esc(o.what) + '</span>' + (o.cr ? '<b style="white-space:nowrap">₹' + n(o.cr, 0) + ' Cr</b>' : '') + '</div>').join('');
+            }
+            return h + '</div>';
+        };
+
         const card = (x, today) => {
             const st = statusLine(x, today);
             const g = x.gmp, gp = x.gmp_pct, gcol = g > 0 ? 'var(--green)' : g < 0 ? 'var(--red)' : 'var(--text-secondary)';
@@ -1951,8 +2002,9 @@ const app = {
                 + fact('Price', price)
                 + fact('Min. investment', x.min_invest ? rs(x.min_invest, 0) + '<div style="font-size:10.5px;font-weight:500;color:var(--text-secondary)">' + n(x.lot, 0) + ' shares</div>' : (x.lot ? n(x.lot, 0) + ' shares' : '—'))
                 + fact('Issue size', x.issue_size_cr ? '₹' + n(x.issue_size_cr, 0) + ' Cr' : '—')
-                + (x.subs_total ? fact('Subscribed', n(x.subs_total, 1) + '×' + (x.subs_retail ? '<div style="font-size:10.5px;font-weight:500;color:var(--text-secondary)">retail ' + n(x.subs_retail, 1) + '×</div>' : '')) : '')
+                + (x.subs_total && !x.subs ? fact('Subscribed', n(x.subs_total, 1) + '×' + (x.subs_retail ? '<div style="font-size:10.5px;font-weight:500;color:var(--text-secondary)">retail ' + n(x.subs_retail, 1) + '×</div>' : '')) : '')
                 + '</div>';
+            h += subsBlock(x) + moneyBlock(x);
             h += timeline(x, today) + '</div>';
             return h;
         };
