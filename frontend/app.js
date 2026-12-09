@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v87',
+    VERSION: 'v88',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -11,7 +11,7 @@ const app = {
     // Public (no sign-in) so the AdSense crawler + search engines see real
     // content, and casual visitors get value before signing up. Personal/compute
     // -heavy pages (watchlist, screeners, overview, chartink) stay gated.
-    PUBLIC_ROUTES: new Set(['home', 'global', 'heatmap', 'autosales', 'war-news', 'about', 'contact', 'disclaimer']),
+    PUBLIC_ROUTES: new Set(['home', 'global', 'heatmap', 'autosales', 'ipo', 'war-news', 'about', 'contact', 'disclaimer']),
     // Scanners: switched off for everyone except admins for now (shown greyed out with a lock).
     // To open one to everyone again, remove it from this list (and from SCANNER_ADMIN_ONLY on the server).
     ADMIN_ONLY_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink']),
@@ -296,7 +296,7 @@ const app = {
         }
         const label = ({
             global: 'Global Market', 'war-news': 'War News', telegram: 'Telegram Feed',
-            screener: 'Stock Screener', master: 'Master Screener', smallmid: 'Small/Mid Master', microcap: 'Micro Cap Scanner', gems: 'Hidden Gems', wyckoff: 'Wyckoff Momentum', multibagger: 'Multibagger Early Signal', orders: 'Corporate Actions', corp: 'Corporate Actions', 'admin-users': 'User Consents', 'admin-usage': 'Site Usage', results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales Tracker', stock: 'Stock Research',
+            screener: 'Stock Screener', master: 'Master Screener', smallmid: 'Small/Mid Master', microcap: 'Micro Cap Scanner', gems: 'Hidden Gems', wyckoff: 'Wyckoff Momentum', multibagger: 'Multibagger Early Signal', orders: 'Corporate Actions', corp: 'Corporate Actions', 'admin-users': 'User Consents', 'admin-usage': 'Site Usage', results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales Tracker', ipo: 'IPO & GMP', stock: 'Stock Research',
             overview: 'Stock Overview', reits: 'REITs & InvITs', action: 'Stock Action', heatmap: 'Indices Heatmap', chartink: 'Chartink Comparator', paper: 'Paper Trading', 'paper-admin': 'Paper Trading Requests',
             nifty: 'Nifty Analysis', watchlist: 'Watchlist',
         })[attemptedRoute] || 'this page';
@@ -417,6 +417,9 @@ const app = {
                 break;
             case 'autosales':
                 this.renderAutoSales(container);
+                break;
+            case 'ipo':
+                this.renderIpo(container);
                 break;
             case 'results':
                 this.renderResults(container);
@@ -1672,7 +1675,7 @@ const app = {
         const PAGE_NAMES = { home: 'Home', global: 'Global Market', nifty: 'Nifty Analysis', heatmap: 'Heatmap', reits: 'REITs/InvITs',
             'war-news': 'War News', telegram: 'Telegram Feed', screener: 'Stock Screener', master: 'Master Screener', smallmid: 'Small/Mid Master',
             microcap: 'Micro Cap', gems: 'Hidden Gems', multibagger: 'Multibagger Signal', corp: 'Corporate Actions', orders: 'Corporate Actions',
-            results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales', paper: 'Paper Trading', 'paper-admin': 'Paper Requests', daytrader: 'Day Trader Scanner', wyckoff: 'Wyckoff', overview: 'Stock Overview', chartink: 'Chartink Comparator', watchlist: 'Watchlist',
+            results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales', ipo: 'IPO & GMP', paper: 'Paper Trading', 'paper-admin': 'Paper Requests', daytrader: 'Day Trader Scanner', wyckoff: 'Wyckoff', overview: 'Stock Overview', chartink: 'Chartink Comparator', watchlist: 'Watchlist',
             'admin-users': 'User Consents', 'admin-usage': 'Site Usage', about: 'About', contact: 'Contact', disclaimer: 'Disclaimer' };
         const pageName = (p) => PAGE_NAMES[p] || (p.startsWith('gate-') ? 'Sign-in prompt · ' + (PAGE_NAMES[p.slice(5)] || p.slice(5)) : p);
 
@@ -1849,6 +1852,152 @@ const app = {
     },
 
     // ── Auto Sales Tracker: monthly domestic dispatches by maker (last 4 months) · cars and two-wheelers ──
+    renderIpo(container) {
+        const esc = (t) => String(t === null || t === undefined ? '' : t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+        const n = (v, d) => (v === null || v === undefined) ? '—' : Number(v).toLocaleString('en-IN', { maximumFractionDigits: d === undefined ? 2 : d });
+        const rs = (v, d) => (v === null || v === undefined) ? '—' : '₹' + n(v, d);
+        const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'], DOW = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+        const pd = (iso) => { const p = String(iso).split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); };
+        const dS = (iso) => { if (!iso) return '—'; const d = pd(iso); return d.getDate() + ' ' + MON[d.getMonth()]; };
+        const dW = (iso) => { const d = pd(iso); return DOW[d.getDay()] + ', ' + d.getDate() + ' ' + MON[d.getMonth()]; };
+        const days = (a, b) => Math.round((pd(b) - pd(a)) / 86400000);
+        const u = (typeof Auth !== 'undefined' && Auth.user) ? Auth.user() : null;
+        const isAdmin = !!(u && u.is_admin);
+        let data = null, kind = 'all';
+        try { const k = localStorage.getItem('mw_ipo_kind'); if (['all', 'Mainboard', 'SME'].includes(k)) kind = k; } catch (e) {}
+        const alive = () => !!document.getElementById('ipo-body');
+
+        container.innerHTML = `
+            <div style="margin-bottom:14px">
+                <h2 style="margin:0 0 4px">🚀 IPO &amp; GMP</h2>
+                <div style="color:var(--text-secondary);font-size:13.5px;line-height:1.55">Every IPO that is open now, opening soon or about to list, with its <b>grey market premium (GMP)</b> — the unofficial premium traders are paying before listing. Updated every 30 minutes.</div>
+            </div>
+            <div id="ipo-bar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px"></div>
+            <div id="ipo-body"><div class="card" style="padding:28px;text-align:center;color:var(--text-secondary)"><span class="spinner"></span> Loading IPOs…</div></div>
+            <div class="card" style="margin-top:16px;padding:14px 16px;font-size:12.5px;color:var(--text-secondary);line-height:1.65">
+                <b style="color:var(--text-primary)">How to read this</b><br>
+                <b>GMP +₹25</b> means people in the grey market are paying ₹25 above the issue price, so the expected listing price is the issue price + ₹25. It is only a sentiment indicator: it is unofficial and unregulated, changes daily, and is often wrong — it can fall sharply just before listing.<br>
+                <b>Min investment</b> = 1 lot at the top of the price band (retail investors usually apply at the top price). <b>Subscribed 3×</b> = bids for 3 times the shares on offer; heavy oversubscription lowers your chance of allotment.<br>
+                <b>SME</b> IPOs are small companies with large minimum lots (often ₹1–2.5 lakh) and thinner trading after listing; they carry more risk.<br>
+                <span style="font-size:11.5px">Data: NiftyTrader (GMP, dates, lots), NSE (price band, subscription) and Google Search. Not investment advice — read the company's red herring prospectus before applying.</span>
+                <span id="ipo-src" style="display:block;font-size:11.5px;margin-top:4px"></span>
+            </div>`;
+
+        const statusLine = (x, today) => {
+            if (x.status === 'open') {
+                const d = x.close ? days(today, x.close) : null;
+                return { txt: d === 0 ? 'Closes today' : d === 1 ? 'Closes tomorrow' : 'Closes ' + dW(x.close), col: 'var(--green)', bg: 'rgba(22,163,74,0.10)' };
+            }
+            if (x.status === 'upcoming') {
+                const d = days(today, x.open);
+                return { txt: d === 1 ? 'Opens tomorrow' : 'Opens ' + dW(x.open), col: 'var(--text-accent)', bg: 'rgba(79,70,229,0.08)' };
+            }
+            if (x.status === 'closed') {
+                if (x.listing) { const d = days(today, x.listing); return { txt: d === 0 ? 'Lists today' : d === 1 ? 'Lists tomorrow' : 'Lists ' + dW(x.listing), col: '#a16207', bg: 'rgba(161,98,7,0.10)' }; }
+                return { txt: 'Closed · listing soon', col: '#a16207', bg: 'rgba(161,98,7,0.10)' };
+            }
+            return { txt: x.listing === today ? 'Listed today' : 'Listed ' + dS(x.listing), col: 'var(--text-secondary)', bg: 'rgba(15,23,42,0.06)' };
+        };
+        const timeline = (x, today) => {
+            const steps = [['Open', x.open], ['Close', x.close], ['Allotment', x.allotment], ['Listing', x.listing]];
+            const reached = steps.filter(([, d]) => d && d <= today).length;
+            const fill = reached <= 1 ? 0 : (reached - 1) / 3 * 75;
+            return '<div style="position:relative;display:flex;margin-top:12px;font-size:11px">'
+                + '<div style="position:absolute;top:5px;left:12.5%;right:12.5%;height:2px;background:var(--border-color)"></div>'
+                + '<div style="position:absolute;top:5px;left:12.5%;width:' + fill + '%;height:2px;background:var(--text-accent)"></div>'
+                + steps.map(([lab, d]) => {
+                    const on = d && d <= today, now = d === today;
+                    const col = now ? 'var(--text-accent)' : on ? 'var(--text-primary)' : 'var(--text-secondary)';
+                    return '<div style="flex:1;text-align:center;position:relative">'
+                        + '<div style="width:8px;height:8px;margin:1px auto 0;border-radius:50%;background:' + (on ? 'var(--text-accent)' : 'var(--bg-card)') + ';border:2px solid ' + (on ? 'var(--text-accent)' : 'var(--border-color)') + '"></div>'
+                        + '<div style="color:' + col + ';font-weight:' + (now ? '800' : '600') + ';margin-top:3px">' + lab + '</div><div style="color:' + col + (now ? ';font-weight:800' : '') + '">' + (now ? 'Today' : dS(d)) + '</div></div>';
+                }).join('') + '</div>';
+        };
+        const spark = (arr) => {
+            if (!arr || arr.length < 2 || Math.min(...arr) === Math.max(...arr)) return '';
+            const w = 54, h = 18, mn = Math.min(...arr), mx = Math.max(...arr), r = mx - mn || 1;
+            const pts = arr.map((v, i) => (i * w / (arr.length - 1)).toFixed(1) + ',' + (h - 2 - (v - mn) / r * (h - 4)).toFixed(1)).join(' ');
+            const up = arr[arr.length - 1] >= arr[0];
+            return '<svg width="' + w + '" height="' + h + '" style="vertical-align:middle" aria-label="GMP trend"><polyline points="' + pts + '" fill="none" stroke="' + (up ? 'var(--green)' : 'var(--red)') + '" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+        };
+        const DEM = { 'Very strong': ['var(--green)', 'rgba(22,163,74,0.12)'], 'Strong': ['var(--green)', 'rgba(22,163,74,0.08)'], 'Moderate': ['#a16207', 'rgba(161,98,7,0.10)'], 'Flat': ['var(--text-secondary)', 'rgba(15,23,42,0.06)'], 'Weak (below issue price)': ['var(--red)', 'rgba(220,38,38,0.08)'] };
+
+        const card = (x, today) => {
+            const st = statusLine(x, today);
+            const g = x.gmp, gp = x.gmp_pct, gcol = g > 0 ? 'var(--green)' : g < 0 ? 'var(--red)' : 'var(--text-secondary)';
+            const price = x.price_low && x.price_high && x.price_low !== x.price_high ? '₹' + n(x.price_low, 0) + '–' + n(x.price_high, 0) : rs(x.price_high || x.price_low);
+            const dm = x.demand && DEM[x.demand];
+            let h = '<div class="card" style="padding:14px 16px;margin:0;display:flex;flex-direction:column">'
+                + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">'
+                + '<div style="min-width:0"><div style="font-weight:800;font-size:15.5px;line-height:1.3">' + esc(x.name) + '</div>'
+                + '<div style="margin-top:3px;display:flex;gap:5px;flex-wrap:wrap">'
+                + (x.type ? '<span style="font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:9px;' + (x.type === 'SME' ? 'background:rgba(161,98,7,0.10);color:#a16207' : 'background:rgba(79,70,229,0.08);color:var(--text-accent)') + '">' + esc(x.type) + '</span>' : '')
+                + (x.exchange ? '<span style="font-size:10.5px;color:var(--text-secondary)">' + esc(x.exchange) + '</span>' : '') + '</div></div>'
+                + '<span style="flex-shrink:0;font-size:11.5px;font-weight:800;padding:3px 9px;border-radius:12px;color:' + st.col + ';background:' + st.bg + '">' + st.txt + '</span></div>'
+                + (x.about ? '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:6px;line-height:1.45">' + esc(x.about) + '</div>' : '');
+            // GMP block
+            h += '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;padding:9px 11px;border-radius:10px;background:var(--bg-secondary, rgba(15,23,42,0.03))">';
+            if (g === null || g === undefined) h += '<div style="font-size:12.5px;color:var(--text-secondary)">GMP not quoted yet</div>';
+            else h += '<div><div style="font-size:10.5px;color:var(--text-secondary);font-weight:700;letter-spacing:.04em">GMP</div>'
+                + '<div style="font-size:20px;font-weight:800;color:' + gcol + ';line-height:1.2">' + (g > 0 ? '+' : g < 0 ? '−' : '') + '₹' + n(Math.abs(g)) + (gp !== undefined && gp !== null ? ' <span style="font-size:13px">(' + (gp > 0 ? '+' : '') + gp + '%)</span>' : '') + '</div>'
+                + (x.gmp_change ? '<div style="font-size:11px;font-weight:700;color:' + (x.gmp_change > 0 ? 'var(--green)' : 'var(--red)') + '">' + (x.gmp_change > 0 ? '▲ ' : '▼ ') + '₹' + n(Math.abs(x.gmp_change)) + ' since yesterday</div>' : (x.gmp_trend && x.gmp_trend.length > 1 ? '<div style="font-size:11px;color:var(--text-secondary)">unchanged since yesterday</div>' : '')) + '</div>'
+                + '<div style="text-align:right">' + spark(x.gmp_trend)
+                + (x.est_listing ? '<div style="font-size:11px;color:var(--text-secondary)">Expected listing</div><div style="font-weight:800;font-size:14px">' + rs(x.est_listing) + '</div>' : '') + '</div>';
+            h += '</div>';
+            if (dm) h += '<div style="margin-top:7px;font-size:11.5px"><span style="font-weight:700;padding:2px 8px;border-radius:9px;color:' + dm[0] + ';background:' + dm[1] + '">Grey-market demand: ' + esc(x.demand) + '</span></div>';
+            // facts
+            const fact = (lab, val) => '<div><div style="font-size:10.5px;color:var(--text-secondary)">' + lab + '</div><div style="font-weight:700;font-size:13px">' + val + '</div></div>';
+            h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:8px;margin-top:10px">'
+                + fact('Price', price)
+                + fact('Min. investment', x.min_invest ? rs(x.min_invest, 0) + '<div style="font-size:10.5px;font-weight:500;color:var(--text-secondary)">' + n(x.lot, 0) + ' shares</div>' : (x.lot ? n(x.lot, 0) + ' shares' : '—'))
+                + fact('Issue size', x.issue_size_cr ? '₹' + n(x.issue_size_cr, 0) + ' Cr' : '—')
+                + (x.subs_total ? fact('Subscribed', n(x.subs_total, 1) + '×' + (x.subs_retail ? '<div style="font-size:10.5px;font-weight:500;color:var(--text-secondary)">retail ' + n(x.subs_retail, 1) + '×</div>' : '')) : '')
+                + '</div>';
+            h += timeline(x, today) + '</div>';
+            return h;
+        };
+
+        const paint = () => {
+            if (!alive() || !data) return;
+            const today = data.today;
+            const items = data.items.filter(x => kind === 'all' || x.type === kind);
+            const groups = [['open', '🟢 Open now — apply till the closing date'], ['upcoming', '📅 Opening soon'], ['closed', '⏳ Closed — waiting for allotment & listing'], ['listed', '🔔 Listed in the last few days']];
+            const cnt = s => data.items.filter(x => x.status === s && (kind === 'all' || x.type === kind)).length;
+            const kb = (k, lab) => '<button class="ipo-k" data-k="' + k + '" style="padding:6px 14px;border-radius:18px;font-weight:700;font-size:12.5px;cursor:pointer;border:1px solid ' + (kind === k ? 'var(--text-accent);background:var(--text-accent);color:#fff' : 'var(--border-color);background:var(--bg-card);color:var(--text-secondary)') + '">' + lab + '</button>';
+            document.getElementById('ipo-bar').innerHTML = kb('all', 'All') + kb('Mainboard', 'Mainboard') + kb('SME', 'SME')
+                + '<span style="font-size:12.5px;color:var(--text-secondary);margin-left:6px">' + cnt('open') + ' open · ' + cnt('upcoming') + ' upcoming · ' + cnt('closed') + ' listing soon</span>'
+                + (isAdmin ? '<button id="ipo-rf" style="margin-left:auto;padding:5px 12px;border-radius:8px;border:1px solid var(--border-color);background:var(--bg-card);cursor:pointer;font-size:12px">↻ Refresh now (admin)</button>' : '');
+            document.querySelectorAll('.ipo-k').forEach(b => b.addEventListener('click', () => { kind = b.dataset.k; try { localStorage.setItem('mw_ipo_kind', kind); } catch (e) {} paint(); }));
+            const rf = document.getElementById('ipo-rf');
+            if (rf) rf.addEventListener('click', async () => {
+                rf.disabled = true; rf.innerHTML = '<span class="spinner"></span> Fetching…';
+                try {
+                    const d = await api.refreshIpo(true); data = d; paint();
+                    const s = d.sources_detail || {};
+                    const msg = Object.keys(s).map(k => k + ': ' + (s[k].ok ? s[k].rows + ' rows' : 'failed ' + (s[k].err || []).join('; '))).join(' · ');
+                    const el = document.getElementById('ipo-src'); if (el) el.innerHTML = '<b>Last refresh:</b> ' + esc(msg);
+                } catch (e) { rf.disabled = false; rf.textContent = '↻ ' + e.message; }
+            });
+            let h = '';
+            groups.forEach(([s, title]) => {
+                const g = items.filter(x => x.status === s);
+                if (!g.length) return;
+                h += '<div class="section-title" style="margin:16px 0 8px">' + title + ' (' + g.length + ')</div>'
+                    + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px">' + g.map(x => card(x, today)).join('') + '</div>';
+            });
+            if (!h) h = '<div class="card" style="padding:24px;text-align:center;color:var(--text-secondary)">' + (data.items.length ? 'No ' + (kind === 'SME' ? 'SME' : 'mainboard') + ' IPOs right now. Try "All".' : 'No IPO data yet — the server is fetching it. Check back in a few minutes.') + '</div>';
+            document.getElementById('ipo-body').innerHTML = h;
+            const src = document.getElementById('ipo-src');
+            if (src && !src.innerHTML) src.textContent = data.updated ? 'Last updated ' + data.updated + ' IST.' : '';
+        };
+        const load = async () => {
+            try { data = await api.fetchIpo(); paint(); }
+            catch (e) { if (alive()) document.getElementById('ipo-body').innerHTML = '<div class="card" style="padding:20px;color:var(--red)">Could not load IPOs: ' + esc(e.message) + '</div>'; }
+        };
+        load();
+        const t = setInterval(() => { if (!alive()) return clearInterval(t); if (!document.hidden) load(); }, 10 * 60 * 1000);
+    },
+
     renderAutoSales(container) {
         const esc = (t) => String(t === null || t === undefined ? '' : t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
         const n = (v) => (v === null || v === undefined) ? '—' : Number(v).toLocaleString('en-IN');

@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v87"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v88"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -300,6 +300,12 @@ def _start_background_readers():
         auto_sales_collect.ensure_started()       # monthly car / two-wheeler numbers, collected automatically
     except Exception as e:
         print(f"[AutoSales] collector start failed: {e}")
+    try:
+        import ipo
+        ipo.init(nse_get=get_nse_data)
+        ipo.ensure_started()                      # IPO list + grey market premium, every 30 min (7 AM–11 PM)
+    except Exception as e:
+        print(f"[IPO] poller start failed: {e}")
 
 
 @app.route("/api/version")
@@ -3628,6 +3634,34 @@ def api_orders_pdf():
     if not url:
         return jsonify({"error": "Invalid attachment name."}), 400
     return redirect(url, code=302)
+
+
+@app.route("/api/ipo", methods=["GET"])
+def api_ipo():
+    """IPO Watch: open / upcoming / about-to-list IPOs with grey market premium (public)."""
+    import ipo
+    ipo.init(nse_get=get_nse_data)
+    try:
+        return jsonify(ipo.get_view())
+    except Exception as e:
+        return jsonify({"error": "Could not load IPOs: " + str(e)[:120]}), 500
+
+
+@app.route("/api/ipo/refresh", methods=["POST"])
+def api_ipo_refresh():
+    """Admin: fetch every source now and show what each returned (for checking the feeds)."""
+    u, err = _require_admin()
+    if err:
+        return err
+    import ipo
+    ipo.init(nse_get=get_nse_data)
+    try:
+        store = ipo.refresh(force_ai=bool((request.get_json(silent=True) or {}).get("ai")))
+        out = ipo.view(store)
+        out["sources_detail"] = store.get("sources")
+        return jsonify(out)
+    except Exception as e:
+        return jsonify({"error": "Refresh failed: " + str(e)[:160]}), 500
 
 
 @app.route("/api/auto-sales", methods=["GET"])

@@ -315,6 +315,24 @@ const api = {
         return data;
     },
 
+    async fetchIpo() {
+        const res = await fetch(`${API_BASE_URL}/ipo`, { cache: 'no-store' });
+        let data;
+        try { data = await res.json(); } catch(e) { throw new Error(`Server error (Status: ${res.status}).`); }
+        if (!res.ok) throw new Error(data.error || 'Failed to load IPOs');
+        return data;
+    },
+
+    async refreshIpo(ai) {
+        const res = await fetch(`${API_BASE_URL}/ipo/refresh`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', ...this._authH() }, body: JSON.stringify({ ai: !!ai })
+        });
+        let data;
+        try { data = await res.json(); } catch(e) { throw new Error(`Server error (Status: ${res.status}).`); }
+        if (!res.ok) throw new Error(data.error || 'Refresh failed');
+        return data;
+    },
+
     async collectAutoSales(seg) {
         const res = await fetch(`${API_BASE_URL}/auto-sales/collect?seg=${encodeURIComponent(seg || 'pv')}`, {
             method: 'POST', headers: { 'Content-Type': 'application/json', ...this._authH() }, body: JSON.stringify({ seg })
