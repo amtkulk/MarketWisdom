@@ -6,6 +6,7 @@ from flask import Blueprint, jsonify, request
 
 import angel
 import paper
+import paper_orders as porders
 
 paper_bp = Blueprint("paper", __name__)
 
@@ -72,6 +73,7 @@ def _dseg(v):
 @paper_bp.before_app_request
 def _bg():
     paper.ensure_background()
+    porders.ensure_started()
 
 
 @paper_bp.route("/api/paper/status")
@@ -153,11 +155,83 @@ def p_order():
     seg = _seg(b.get("seg"))
 
     def go():
+        name = u.get("name", "")
+        sl, tgt = b.get("sl"), b.get("target")
+        legs = b.get("legs") or []
+        one = legs[0] if seg != "EQ" and len(legs) == 1 else None
+        if (sl or tgt) and seg != "EQ" and not one:
+            raise paper.PaperError("A stop-loss/target on a multi-leg order: place the order, then use 'P&L exit' on the strategy.")
+        if (b.get("type") or "").upper() == "LIMIT":
+            if seg == "EQ":
+                o = porders.place_limit(u["email"], seg, b.get("price"), name, symbol=b.get("symbol"), side=b.get("side"),
+                                        qty=b.get("qty"), product=b.get("product"), sl=sl, target=tgt)
+            else:
+                if not one:
+                    raise paper.PaperError("Limit orders are for a single contract. For a multi-leg strategy use a market order.")
+                o = porders.place_limit(u["email"], seg, b.get("price"), name, token=one.get("token"), side=one.get("side"),
+                                        lots=one.get("lots"), sl=sl, target=tgt)
+            return {"pending": o, "account": paper.summary(u["email"], seg, name)}
+        warn = None
         if seg == "EQ":
-            o, _ = paper.place_equity(u["email"], b.get("symbol"), b.get("side"), b.get("qty"), b.get("product"), u.get("name", ""))
+            side = (b.get("side") or "").upper()
+            sym = (b.get("symbol") or "").upper().strip()
+            if sl or tgt:
+                q = paper.eq_quotes([sym]).get(sym) or {}
+                sl, tgt = porders.check_levels(side, q.get("ltp"), sl, tgt)
+            o, _ = paper.place_equity(u["email"], sym, side, b.get("qty"), b.get("product"), name)
+            warn = porders.attach_after_market(u["email"], seg, "%s|%s" % (sym, (b.get("product") or "CNC").upper()), side, sl, tgt, name)
         else:
-            o, _ = paper.place_fo(u["email"], b.get("legs"), b.get("strategy"), u.get("name", ""), seg=seg)
-        return {"order": o, "account": paper.summary(u["email"], seg, u.get("name", ""))}
+            if one and (sl or tgt):
+                q = paper.fo_quotes([str(one.get("token"))], seg).get(str(one.get("token"))) or {}
+                sl, tgt = porders.check_levels((one.get("side") or "").upper(), q.get("ltp"), sl, tgt)
+            o, _ = paper.place_fo(u["email"], legs, b.get("strategy"), name, seg=seg)
+            if one and (sl or tgt):
+                warn = porders.attach_after_market(u["email"], seg, str(one.get("token")), (one.get("side") or "").upper(), sl, tgt, name)
+        return {"order": o, "warning": warn, "account": paper.summary(u["email"], seg, name)}
+    return _wrap(go)
+
+
+@paper_bp.route("/api/paper/exits", methods=["POST"])
+def p_exits():
+    """Stop-loss / target for one open position. Empty both to remove them."""
+    u, err = _need_member()
+    if err:
+        return err
+    b = request.get_json(silent=True) or {}
+    seg = _seg(b.get("seg"))
+
+    def go():
+        made = porders.set_exits(u["email"], seg, b.get("key"), b.get("sl"), b.get("target"), b.get("qty"), u.get("name", ""))
+        return {"pending": made, "account": paper.summary(u["email"], seg, u.get("name", ""))}
+    return _wrap(go)
+
+
+@paper_bp.route("/api/paper/group-exit", methods=["POST"])
+def p_group_exit():
+    """Exit a whole strategy at a P&L: −₹sl_loss or +₹target_profit."""
+    u, err = _need_member()
+    if err:
+        return err
+    b = request.get_json(silent=True) or {}
+    seg = _dseg(b.get("seg"))
+
+    def go():
+        made = porders.set_group_exit(u["email"], seg, b.get("group"), b.get("sl_loss"), b.get("target_profit"), u.get("name", ""))
+        return {"pending": made, "account": paper.summary(u["email"], seg, u.get("name", ""))}
+    return _wrap(go)
+
+
+@paper_bp.route("/api/paper/pending/cancel", methods=["POST"])
+def p_pending_cancel():
+    u, err = _need_member()
+    if err:
+        return err
+    b = request.get_json(silent=True) or {}
+    seg = _seg(b.get("seg"))
+
+    def go():
+        porders.cancel(u["email"], seg, b.get("id"), u.get("name", ""))
+        return {"account": paper.summary(u["email"], seg, u.get("name", ""))}
     return _wrap(go)
 
 

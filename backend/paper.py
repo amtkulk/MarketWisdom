@@ -319,7 +319,8 @@ def _mis_blocked(acc):
                      if p.get("product") == "MIS" and p["qty"]), 2)
 
 
-def place_equity(email, symbol, side, qty, product, name=""):
+def place_equity(email, symbol, side, qty, product, name="", price=None, note=None):
+    """price: fill at this price instead of the live bid/ask (a limit or target order that has been reached)."""
     symbol, side, product = (symbol or "").upper().strip(), (side or "").upper(), (product or "CNC").upper()
     try:
         qty = int(qty)
@@ -334,7 +335,7 @@ def place_equity(email, symbol, side, qty, product, name=""):
     if product == "MIS" and n.time() >= MIS_SQUAREOFF and os.environ.get("PAPER_ALLOW_OFFHOURS") != "1":
         raise PaperError("Intraday (MIS) orders close at 3:20 PM, when open intraday positions are squared off.")
     q = eq_quotes([symbol]).get(symbol)
-    px = _fill_price(q, side)
+    px = float(price) if price else _fill_price(q, side)
     if not px:
         raise PaperError("No live price for %s right now. Check the symbol (NSE code, e.g. HINDZINC)." % symbol)
     with _lock(_key(email, "EQ")):
@@ -385,6 +386,8 @@ def place_equity(email, symbol, side, qty, product, name=""):
             acc["positions"].pop(pk, None)
         o = _order(acc, seg="EQ", symbol=symbol, side=side, qty=qty, price=round(px, 2), product=product,
                    charges=ch, charges_detail=bd, realized=round(realized, 2), source=(q or {}).get("source"))
+        if note:
+            o["note"] = note
         save(acc)
         return o, acc
 
@@ -466,6 +469,11 @@ def convert_equity(email, symbol, qty=None, to="CNC", name=""):
                    note=("moved to holdings at your intraday buy price" if long
                          else "sold from your holdings at your intraday short price")
                         + ("; charges = the extra for delivery" if bd["total"] else ""))
+        if long and mk not in acc["positions"]:
+            # the whole intraday position became delivery: its stop-loss / target follow it
+            for x in acc.get("pending") or []:
+                if x["status"] == "open" and x.get("key") == mk:
+                    x.update(key=ck, product="CNC")
         save(acc)
         return o, acc
 
@@ -550,7 +558,7 @@ def _resolve_legs(legs, seg="FO"):
             raise PaperError("Each leg needs BUY or SELL and at least 1 lot.")
         if c[3] < now_ist().date().isoformat():
             raise PaperError("%s has expired." % c[1])
-        out.append({"und": und, "c": c, "side": side, "lots": lots, "qty": lots * c[5]})
+        out.append({"und": und, "c": c, "side": side, "lots": lots, "qty": lots * c[5], "price": l.get("price")})
     if not out:
         raise PaperError("No legs to trade.")
     if len(out) > 8:
@@ -587,7 +595,7 @@ def _fo_numbers(positions, ltp):
     return short_liab, long_val, fut_mtm, unreal
 
 
-def place_fo(email, legs, strategy=None, name="", seg="FO"):
+def place_fo(email, legs, strategy=None, name="", seg="FO", note=None):
     seg = seg if seg in DERIV else "FO"
     _check_hours(seg)
     rl = _resolve_legs(legs, seg)
@@ -605,7 +613,7 @@ def place_fo(email, legs, strategy=None, name="", seg="FO"):
         gid = uuid.uuid4().hex[:8] if len(rl) > 1 or strategy else None
         for l in rl:
             c = l["c"]
-            px = _fill_price(q.get(c[0]), l["side"])
+            px = float(l["price"]) if l.get("price") else _fill_price(q.get(c[0]), l["side"])
             if not px:
                 raise PaperError("No live price for %s right now; try again in a moment." % c[1])
             pos = positions.get(c[0]) or _fo_pos(c, l["und"], seg)
@@ -645,6 +653,8 @@ def place_fo(email, legs, strategy=None, name="", seg="FO"):
         acc["blocked"], acc["blocked_at"], acc["margin_src"] = blocked, time.time(), src
         o = _order(acc, seg=seg, strategy=strategy, group=gid, legs=fills, charges=tot_bd["total"], charges_detail=tot_bd,
                    realized=round(realized_tot, 2), margin_after=blocked, margin_src=src)
+        if note:
+            o["note"] = note
         save(acc)
         return o, acc
 
@@ -747,6 +757,14 @@ def summary(email, seg, name=""):
         acc = load(email, seg, name)
         if sweep(acc):
             save(acc)
+        if any(o.get("status") == "open" for o in acc.get("pending") or []):
+            import paper_orders
+            try:
+                if paper_orders.process(email, seg, name):
+                    acc = load(email, seg, name)
+            except Exception as e:
+                print(f"[Paper] pending orders for {email}/{seg}: {e}")
+            paper_orders.watch(email, seg)
         if seg == "EQ":
             return _eq_summary(acc)
         return _fo_summary(acc)          # F&O and commodities
@@ -822,10 +840,16 @@ def _common(acc, d):
               "charges": acc["charges"], "charges_by": acc.get("charges_by") or {}, "refills": acc["refills"], "created": acc["created"],
               "total_pnl": round(d["account_value"] - acc["capital"], 2),
               "orders": list(reversed(acc["orders"][-60:])), "market_open": market_open(seg=acc["seg"]),
+              "pending": _pending_view(acc),
               "close_time": close_time(acc["seg"], now_ist().date()).strftime("%-I:%M %p"),
               "can_request": d["available"] < acc["capital"] * REFILL_BELOW and not pend,
               "pending_request": pend[0] if pend else None, "refill_below": acc["capital"] * REFILL_BELOW})
     return d
+
+
+def _pending_view(acc):
+    import paper_orders
+    return paper_orders.view(acc)
 
 
 # ── admin: who is using Paper Trading, and how they're doing ────────────────

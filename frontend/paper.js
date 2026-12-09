@@ -175,7 +175,7 @@ const Paper = {
         this.stop();
         const b = document.getElementById('pt-body'); if (!b) return;
         if (this.tab === 'ADMIN') return this.showAdmin(b);
-        b.innerHTML = '<div id="pt-summary"></div>' + (this.tab === 'EQ' ? this.eqPadHtml() : this.foPadHtml()) + '<div id="pt-pos"></div><div id="pt-orders"></div>' + this.rateCard(this.tab);
+        b.innerHTML = '<div id="pt-summary"></div>' + (this.tab === 'EQ' ? this.eqPadHtml() : this.foPadHtml()) + '<div id="pt-pos"></div><div id="pt-pend"></div><div id="pt-orders"></div>' + this.rateCard(this.tab);
         if (this.tab === 'EQ') this.wireEq(); else this.wireFo();
         this.loadAccount();
         this.every(this.tab === 'EQ' ? 6000 : 8000, () => this.loadAccount(true));
@@ -236,8 +236,9 @@ const Paper = {
                 <button id="pt-buy" style="padding:10px 22px;border-radius:8px;border:none;background:var(--green);color:#fff;font-weight:800;font-size:14px;cursor:pointer">BUY</button>
                 <button id="pt-sell" style="padding:10px 22px;border-radius:8px;border:none;background:var(--red);color:#fff;font-weight:800;font-size:14px;cursor:pointer">SELL</button>
             </div>
+            ${this.ticketExtrasHtml('eq')}
             <div id="pt-quote" style="margin-top:10px;font-size:12.5px;color:var(--text-secondary)"></div>
-            <div style="font-size:11.5px;color:var(--text-secondary);margin-top:6px;line-height:1.6"><b>Delivery</b>: buy with your cash, sell only shares you hold. <b>Intraday</b>: buy or short-sell on 20% margin (5×), squared off automatically at 3:20 PM.</div>
+            <div style="font-size:11.5px;color:var(--text-secondary);margin-top:6px;line-height:1.6"><b>Limit</b>: fills only at your price or better (BUY when the price falls to it, SELL when it rises to it); cancelled at 3:30 PM if not filled. <b>Stop-loss / Target</b> (optional): once you hold the position, it is closed automatically when the price falls to your stop-loss or reaches your target — whichever comes first cancels the other.<br><b>Delivery</b>: buy with your cash, sell only shares you hold. <b>Intraday</b>: buy or short-sell on 20% margin (5×), squared off automatically at 3:20 PM.</div>
         </div>`;
     },
 
@@ -270,6 +271,7 @@ const Paper = {
         });
         sym.addEventListener('blur', () => setTimeout(() => { const b = document.getElementById('pt-sugg'); if (b) b.innerHTML = ''; }, 200));
         qty.addEventListener('input', () => { this._qty = parseInt(qty.value) || 1; this.paintQuote(); });
+        this.wireTicketExtras('eq');
         document.getElementById('pt-buy').addEventListener('click', () => this.placeEq('BUY'));
         document.getElementById('pt-sell').addEventListener('click', () => this.placeEq('SELL'));
         if (this.eqSym) this.pickSymbol(this.eqSym);
@@ -311,12 +313,76 @@ const Paper = {
         const qty = parseInt(document.getElementById('pt-qty').value);
         const sym = (document.getElementById('pt-sym').value || '').trim().toUpperCase();
         if (!sym) return this.toast('Type an NSE symbol first, e.g. HINDZINC.', true);
+        const x = this.ticketValues('eq');
+        if (x.error) return this.toast(x.error, true);
         try {
-            const d = await this.call('order', { body: { seg: 'EQ', symbol: sym, side, qty, product: this.product } });
+            const d = await this.call('order', { body: Object.assign({ seg: 'EQ', symbol: sym, side, qty, product: this.product }, x.body) });
+            if (d.pending) {
+                this.acct.EQ = d.account; this.paintSummary(); this.paintPositions(); this.paintOrders(); this.paintQuote();
+                this.clearTicketExtras('eq');
+                return this.toast(d.pending.status === 'filled' ? 'Limit order filled straight away: ' + side + ' ' + qty + ' ' + sym + ' (the price was already at or better than ' + this.n(d.pending.price) + ').'
+                    : 'Limit order placed: ' + side + ' ' + qty + ' ' + sym + ' at ' + this.n(d.pending.price) + ' or better. It waits in "Open orders" until the price gets there (today only).');
+            }
             const o = d.order;
+            this.clearTicketExtras('eq');
+            if (d.warning) this.toast(d.warning, true);
+            else if (x.body.sl || x.body.target) setTimeout(() => this.toast('Stop-loss / target set on your ' + sym + ' position.'), 2500);
             this.toast((side === 'BUY' ? 'Bought ' : 'Sold ') + o.qty + ' ' + o.symbol + ' at ' + this.rs(o.price) + ' (' + (o.product === 'CNC' ? 'Delivery' : 'Intraday') + ') · charges ' + this.rs(o.charges) + (o.realized ? ' · P&L ' + this.rs(o.realized) : ''));
             this.acct.EQ = d.account; this.paintSummary(); this.paintPositions(); this.paintOrders(); this.paintQuote();
         } catch (e) { this.toast(e.message, true); }
+    },
+
+    // ── order type (market / limit) + optional stop-loss & target, for the stock ticket and a 1-leg basket ──
+    _tx(w) { this.tx = this.tx || {}; return this.tx[w] = this.tx[w] || { type: 'MARKET', price: '', sl: '', tgt: '' }; },
+    ticketExtrasHtml(w) {
+        const t = this._tx(w), lim = t.type === 'LIMIT';
+        const inp = 'padding:7px 9px;border:1px solid var(--border-color);border-radius:8px;font-size:13px;background:var(--bg-card);color:var(--text-primary);width:110px';
+        const lab = 'font-size:12px;color:var(--text-secondary);display:grid;gap:4px';
+        const tb = (v, txt) => '<button class="pt-ot" data-w="' + w + '" data-v="' + v + '" style="padding:7px 12px;border:none;cursor:pointer;font-weight:700;font-size:12.5px;background:' + (t.type === v ? 'var(--text-accent);color:#fff' : 'var(--bg-card);color:var(--text-secondary)') + '">' + txt + '</button>';
+        return '<div class="pt-tx" data-w="' + w + '" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:10px;padding-top:10px;border-top:1px dashed var(--border-color)">'
+            + '<div style="' + lab + '">Order type<div style="display:flex;border:1px solid var(--border-color);border-radius:8px;overflow:hidden">' + tb('MARKET', 'Market') + tb('LIMIT', 'Limit') + '</div></div>'
+            + '<label style="' + lab + (lim ? '' : ';display:none') + '" class="pt-limw">Limit price<input class="pt-lim" data-w="' + w + '" type="number" step="0.05" min="0" inputmode="decimal" placeholder="your price" value="' + this.e(t.price) + '" style="' + inp + '"></label>'
+            + '<label style="' + lab + '">🛑 Stop-loss<input class="pt-sl" data-w="' + w + '" type="number" step="0.05" min="0" inputmode="decimal" placeholder="optional" value="' + this.e(t.sl) + '" style="' + inp + '"></label>'
+            + '<label style="' + lab + '">🎯 Target<input class="pt-tg" data-w="' + w + '" type="number" step="0.05" min="0" inputmode="decimal" placeholder="optional" value="' + this.e(t.tgt) + '" style="' + inp + '"></label>'
+            + '<div style="font-size:11px;color:var(--text-secondary);flex:1;min-width:200px;line-height:1.5">' + (w === 'fo' ? 'Prices are the ' + (this.basket[0] && this.basket[0].kind === 'FUT' ? 'future\'s' : 'option premium') + '. ' : '') + 'When you buy: stop-loss below, target above the price. When you sell/short: the other way round.</div></div>';
+    },
+    wireTicketExtras(w) {
+        const box = document.querySelector('.pt-tx[data-w="' + w + '"]'); if (!box) return;
+        const t = this._tx(w);
+        box.querySelectorAll('.pt-ot').forEach(b => b.addEventListener('click', () => {
+            t.type = b.dataset.v;
+            box.querySelectorAll('.pt-ot').forEach(x => { const on = x.dataset.v === t.type; x.style.background = on ? 'var(--text-accent)' : 'var(--bg-card)'; x.style.color = on ? '#fff' : 'var(--text-secondary)'; });
+            box.querySelector('.pt-limw').style.display = t.type === 'LIMIT' ? 'grid' : 'none';
+            if (t.type === 'LIMIT' && !t.price) {
+                const q = w === 'eq' ? this.eqQuote : this.basket[0];
+                if (q && q.ltp) { t.price = String(q.ltp); box.querySelector('.pt-lim').value = t.price; }
+            }
+            if (w === 'eq') [document.getElementById('pt-buy'), document.getElementById('pt-sell')].forEach(b => { if (b) b.textContent = (b.id === 'pt-buy' ? 'BUY' : 'SELL') + (t.type === 'LIMIT' ? ' @ limit' : ''); });
+            else { const b = document.getElementById('pt-place'); if (b) b.textContent = t.type === 'LIMIT' ? 'Place limit order' : 'Place basket (1 leg)'; }
+        }));
+        box.querySelector('.pt-lim').addEventListener('input', e => { t.price = e.target.value; });
+        box.querySelector('.pt-sl').addEventListener('input', e => { t.sl = e.target.value; });
+        box.querySelector('.pt-tg').addEventListener('input', e => { t.tgt = e.target.value; });
+        if (w === 'fo' && t.type === 'LIMIT') { const b = document.getElementById('pt-place'); if (b) b.textContent = 'Place limit order'; }
+        if (w === 'eq' && t.type === 'LIMIT') { const b = document.getElementById('pt-buy'), s = document.getElementById('pt-sell'); if (b) b.textContent = 'BUY @ limit'; if (s) s.textContent = 'SELL @ limit'; }
+    },
+    ticketValues(w) {
+        const t = this._tx(w), body = {};
+        const num = v => { const x = parseFloat(String(v || '').replace(/,/g, '')); return x > 0 ? x : null; };
+        if (t.type === 'LIMIT') {
+            if (!num(t.price)) return { error: 'Enter your limit price (or switch the order type to Market).' };
+            body.type = 'LIMIT'; body.price = num(t.price);
+        }
+        if (String(t.sl || '').trim() && !num(t.sl)) return { error: 'The stop-loss must be a price above 0.' };
+        if (String(t.tgt || '').trim() && !num(t.tgt)) return { error: 'The target must be a price above 0.' };
+        if (num(t.sl)) body.sl = num(t.sl);
+        if (num(t.tgt)) body.target = num(t.tgt);
+        return { body };
+    },
+    clearTicketExtras(w) {
+        const t = this._tx(w); t.price = ''; t.sl = ''; t.tgt = '';
+        const box = document.querySelector('.pt-tx[data-w="' + w + '"]'); if (!box) return;
+        box.querySelectorAll('input').forEach(i => { i.value = ''; });
     },
 
     // ── F&O ──
@@ -556,12 +622,15 @@ const Paper = {
                + '</div>' + (pv.charges_detail ? '<div style="font-size:11.5px;color:var(--text-secondary);margin-top:6px">Entry charges: ' + this.bdLine(pv.charges_detail) + '</div>' : '')
                + '<div id="pt-payoff" style="margin-top:8px"></div>';
         } else h += '<div style="font-size:12px;color:var(--text-secondary);margin-top:8px"><span class="spinner"></span> Working out margin and payoff…</div>';
+        h += this.basket.length === 1 ? this.ticketExtrasHtml('fo')
+            : '<div style="font-size:11.5px;color:var(--text-secondary);margin-top:8px">🎯 To exit this strategy automatically at a loss or profit (₹), place it, then use <b>P&L exit</b> on its row in your positions.</div>';
         h += '<div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap"><button id="pt-place" class="btn" style="padding:10px 22px;font-size:14px;font-weight:800">Place basket (' + this.basket.length + ' leg' + (this.basket.length > 1 ? 's' : '') + ')</button><span style="font-size:11.5px;color:var(--text-secondary);align-self:center">All legs fill together at the live bid/ask, or none do.</span></div></div>';
         el.innerHTML = h;
         if (pv && pv.payoff) this.drawPayoff(document.getElementById('pt-payoff'), pv.payoff, pv.spot);
         document.getElementById('pt-clear').addEventListener('click', () => { this.basket = []; this.preview = null; this.strategyName = null; this.paintBasket(); });
         el.querySelectorAll('.pt-rm').forEach(b => b.addEventListener('click', () => { this.basket.splice(+b.dataset.i, 1); this.preview = null; this.paintBasket(); this.runPreview(); }));
         el.querySelectorAll('.pt-lot').forEach(b => b.addEventListener('change', () => { this.basket[+b.dataset.i].lots = Math.max(1, parseInt(b.value) || 1); this.preview = null; this.paintBasket(); this.runPreview(); }));
+        if (this.basket.length === 1) this.wireTicketExtras('fo');
         document.getElementById('pt-place').addEventListener('click', () => this.placeBasket());
     },
 
@@ -589,10 +658,22 @@ const Paper = {
     async placeBasket() {
         if (!this.basket.length) return;
         const legs = this.basket.map(l => ({ token: l.token, side: l.side, lots: l.lots }));
+        const x = legs.length === 1 ? this.ticketValues('fo') : { body: {} };
+        if (x.error) return this.toast(x.error, true);
         const btn = document.getElementById('pt-place'); if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Placing…'; }
         try {
             const seg = this.tab;
-            const d = await this.call('order', { body: { seg, legs, strategy: this.strategyName || (legs.length > 1 ? 'Custom basket' : null) } });
+            const d = await this.call('order', { body: Object.assign({ seg, legs, strategy: this.strategyName || (legs.length > 1 ? 'Custom basket' : null) }, x.body) });
+            if (d.pending) {
+                const l = this.basket[0];
+                this.toast(d.pending.status === 'filled' ? 'Limit order filled straight away (the price was already at or better than ' + this.n(d.pending.price) + ').'
+                    : 'Limit order placed: ' + l.side + ' ' + l.lots + '× ' + l.tsym + ' at ' + this.n(d.pending.price) + ' or better. It waits in "Open orders" until the price gets there (today only).');
+                this.basket = []; this.preview = null; this.strategyName = null; this.clearTicketExtras('fo'); this.paintBasket();
+                this.acct[seg] = d.account; this.paintSummary(); this.paintPositions(); this.paintOrders();
+                return;
+            }
+            if (d.warning) setTimeout(() => this.toast(d.warning, true), 2500);
+            this.clearTicketExtras('fo');
             const o = d.order;
             this.toast('Filled ' + o.legs.length + ' leg' + (o.legs.length > 1 ? 's' : '') + ': ' + o.legs.map(l => l.side + ' ' + l.lots + '× ' + l.tsym + ' @ ' + this.n(l.price)).join(', ') + ' · charges ' + this.rs(o.charges) + ' · margin now ' + this.rs(o.margin_after));
             this.basket = []; this.preview = null; this.strategyName = null; this.paintBasket();
@@ -605,7 +686,15 @@ const Paper = {
         const d = this.acct[this.tab], el = document.getElementById('pt-pos'); if (!d || !el) return;
         const eq = this.tab === 'EQ';
         if (eq && this._cvOpen && el.querySelector('.pt-cvrow[data-s="' + this._cvOpen + '"]')) return;   // keep the convert form while it's open
-        this._cvOpen = null;
+        const xr = this._exOpen && el.querySelector('.pt-exrow[data-k="' + CSS.escape(this._exOpen) + '"]');
+        if (xr && xr.style.display !== 'none') return;                                                    // …and the stop-loss / target form
+        this._cvOpen = null; this._exOpen = null;
+        const pend = (d.pending && d.pending.open) || [];
+        const exOf = k => pend.filter(o => o.key === k && (o.kind === 'SL' || o.kind === 'TARGET'));
+        const gOf = g => pend.find(o => o.kind === 'GROUP' && o.group === g);
+        const badges = k => exOf(k).map(o => '<span style="display:inline-block;margin:3px 4px 0 0;font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:9px;' + (o.kind === 'SL' ? 'background:rgba(220,38,38,0.08);color:var(--red)">SL ' + this.n(o.trigger) : 'background:rgba(22,163,74,0.10);color:var(--green)">TGT ' + this.n(o.price)) + '</span>').join('');
+        const exBtn = (k, has) => '<button class="pt-ex" data-k="' + this.e(k) + '" title="Set a stop-loss and/or target" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid var(--text-accent);color:var(--text-accent);background:var(--bg-card);cursor:pointer;font-weight:700;margin-right:6px">' + (has ? '✎ SL/Target' : '+ SL/Target') + '</button>';
+        const exRow = (k, cols) => '<tr class="pt-exrow" data-k="' + this.e(k) + '" style="display:none"><td colspan="' + cols + '" style="padding:8px 10px;background:rgba(79,70,229,0.05);border-top:1px dashed rgba(79,70,229,0.35)"></td></tr>';
         if (!d.positions.length) { el.innerHTML = '<div class="card" style="margin-bottom:12px;text-align:center;color:var(--text-secondary);font-size:13px;padding:22px">No open positions yet.' + (eq ? ' Type a symbol above, e.g. HINDZINC, and press BUY.' : this.isMcx ? ' Pick B or S on a future (or an option) above.' : ' Pick B or S in the option chain, or build a strategy.') + '</div>'; return; }
         const th = 'padding:7px 8px;font-size:10.5px;color:var(--text-secondary);text-transform:uppercase;text-align:right;white-space:nowrap';
         const td = 'padding:7px 8px;text-align:right;border-top:1px solid rgba(15,23,42,0.05);white-space:nowrap;font-variant-numeric:tabular-nums';
@@ -615,12 +704,13 @@ const Paper = {
         if (eq) {
             h += '<th style="' + th + ';text-align:left">Stock</th><th style="' + th + '">Type</th><th style="' + th + '">Qty</th><th style="' + th + '">Avg</th><th style="' + th + '">LTP</th><th style="' + th + '">Value</th><th style="' + th + '">P&L</th><th style="' + th + '"></th></tr></thead><tbody>';
             d.positions.forEach(p => {
-                h += '<tr><td style="' + td + ';text-align:left;font-weight:800">' + this.e(p.symbol) + (typeof app !== 'undefined' && app.stockLinks ? app.stockLinks(p.symbol) : '') + '</td><td style="' + td + '">' + (p.product === 'CNC' ? 'Delivery' : '<span style="color:#a16207;font-weight:700">Intraday</span>') + '</td>'
+                h += '<tr><td style="' + td + ';text-align:left;font-weight:800">' + this.e(p.symbol) + (typeof app !== 'undefined' && app.stockLinks ? app.stockLinks(p.symbol) : '') + (exOf(p.key).length ? '<div>' + badges(p.key) + '</div>' : '') + '</td><td style="' + td + '">' + (p.product === 'CNC' ? 'Delivery' : '<span style="color:#a16207;font-weight:700">Intraday</span>') + '</td>'
                    + '<td style="' + td + ';color:' + (p.qty < 0 ? 'var(--red)' : 'inherit') + '">' + this.n(p.qty, 0) + '</td><td style="' + td + '">' + this.n(p.avg) + '</td><td style="' + td + '">' + this.n(p.ltp) + ' ' + this.pct(p.chg_pct) + (p.live ? '' : ' <span title="last known price" style="color:#a16207">*</span>') + '</td>'
                    + '<td style="' + td + '">' + this.rs(p.value, 0) + '</td><td style="' + td + '">' + this.pnl(p.pnl) + ' <span style="font-size:11px">' + (p.pnl_pct !== null ? '(' + p.pnl_pct.toFixed(2) + '%)' : '') + '</span></td>'
-                   + '<td style="' + td + '">' + (p.product === 'MIS' && (p.qty > 0 || held(p.symbol) > 0) ? '<button class="pt-cv" data-s="' + this.e(p.symbol) + '" data-q="' + Math.abs(p.qty) + '" data-long="' + (p.qty > 0 ? 1 : 0) + '" title="Convert this intraday position to delivery" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid #a16207;color:#a16207;background:var(--bg-card);cursor:pointer;font-weight:700;margin-right:6px">→ Delivery</button>' : '')
+                   + '<td style="' + td + '">' + exBtn(p.key, exOf(p.key).length) + (p.product === 'MIS' && (p.qty > 0 || held(p.symbol) > 0) ? '<button class="pt-cv" data-s="' + this.e(p.symbol) + '" data-q="' + Math.abs(p.qty) + '" data-long="' + (p.qty > 0 ? 1 : 0) + '" title="Convert this intraday position to delivery" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid #a16207;color:#a16207;background:var(--bg-card);cursor:pointer;font-weight:700;margin-right:6px">→ Delivery</button>' : '')
                    + '<button class="pt-x" data-k="' + this.e(p.key) + '" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-card);cursor:pointer;font-weight:700">' + (p.qty > 0 ? 'Sell all' : 'Buy back') + '</button></td></tr>'
-                   + '<tr class="pt-cvrow" data-s="' + this.e(p.symbol) + '" style="display:none"><td colspan="8" style="padding:8px 10px;background:rgba(161,98,7,0.06);border-top:1px dashed rgba(161,98,7,0.4)"></td></tr>';
+                   + '<tr class="pt-cvrow" data-s="' + this.e(p.symbol) + '" style="display:none"><td colspan="8" style="padding:8px 10px;background:rgba(161,98,7,0.06);border-top:1px dashed rgba(161,98,7,0.4)"></td></tr>'
+                   + exRow(p.key, 8);
             });
         } else {
             h += '<th style="' + th + ';text-align:left">Contract</th><th style="' + th + '">Lots</th><th style="' + th + '">Qty</th><th style="' + th + '">Avg</th><th style="' + th + '">LTP</th><th style="' + th + '">P&L</th><th style="' + th + '"></th></tr></thead><tbody>';
@@ -628,13 +718,17 @@ const Paper = {
             d.positions.forEach(p => {
                 if (p.strategy && p.strategy !== lastG) {
                     const legs = d.positions.filter(x => x.strategy === p.strategy), tot = legs.reduce((a, x) => a + x.pnl, 0);
-                    h += '<tr style="background:rgba(79,70,229,0.05)"><td colspan="5" style="padding:7px 8px;font-weight:800;color:var(--text-accent)">🧩 ' + this.e(p.strategy_name || 'Strategy') + ' · ' + legs.length + ' legs</td><td style="' + td + ';border:none">' + this.pnl(tot) + '</td><td style="' + td + ';border:none"><button class="pt-xs" data-g="' + p.strategy + '" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid var(--red);color:var(--red);background:var(--bg-card);cursor:pointer;font-weight:700">Exit strategy</button></td></tr>';
+                    const gx = gOf(p.strategy);
+                    h += '<tr style="background:rgba(79,70,229,0.05)"><td colspan="5" style="padding:7px 8px;font-weight:800;color:var(--text-accent)">🧩 ' + this.e(p.strategy_name || 'Strategy') + ' · ' + legs.length + ' legs'
+                       + (gx ? ' <span style="font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:9px;background:rgba(15,23,42,0.06);color:var(--text-primary)">auto-exit at ' + [gx.sl_loss ? '<span style="color:var(--red)">−' + this.rs(gx.sl_loss, 0) + '</span>' : '', gx.target_profit ? '<span style="color:var(--green)">+' + this.rs(gx.target_profit, 0) + '</span>' : ''].filter(Boolean).join(' / ') + '</span>' : '')
+                       + '</td><td style="' + td + ';border:none">' + this.pnl(tot) + '</td><td style="' + td + ';border:none"><button class="pt-gx" data-g="' + p.strategy + '" title="Exit every leg automatically when the strategy\'s P&L reaches a loss or profit you choose" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid var(--text-accent);color:var(--text-accent);background:var(--bg-card);cursor:pointer;font-weight:700;margin-right:6px">' + (gx ? '✎ P&L exit' : '+ P&L exit') + '</button><button class="pt-xs" data-g="' + p.strategy + '" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid var(--red);color:var(--red);background:var(--bg-card);cursor:pointer;font-weight:700">Exit strategy</button></td></tr>' + exRow('g:' + p.strategy, 7);
                 }
                 lastG = p.strategy;
-                h += '<tr><td style="' + td + ';text-align:left;font-weight:700' + (p.strategy ? ';padding-left:22px' : '') + '">' + this.e(p.tsym) + '<div style="font-size:10.5px;color:var(--text-secondary);font-weight:500">' + (p.kind === 'FUT' ? 'Future' : (p.kind === 'CE' ? 'Call ' : 'Put ') + this.n(p.strike)) + ' · exp ' + this.dlab(p.expiry) + (p.spot && !(this.isMcx && p.kind === 'FUT') ? (this.isMcx ? ' · future ' : ' · spot ') + this.n(p.spot, 0) : '') + '</div></td>'
+                h += '<tr><td style="' + td + ';text-align:left;font-weight:700' + (p.strategy ? ';padding-left:22px' : '') + '">' + this.e(p.tsym) + '<div style="font-size:10.5px;color:var(--text-secondary);font-weight:500">' + (p.kind === 'FUT' ? 'Future' : (p.kind === 'CE' ? 'Call ' : 'Put ') + this.n(p.strike)) + ' · exp ' + this.dlab(p.expiry) + (p.spot && !(this.isMcx && p.kind === 'FUT') ? (this.isMcx ? ' · future ' : ' · spot ') + this.n(p.spot, 0) : '') + '</div>' + (exOf(p.key).length ? '<div>' + badges(p.key) + '</div>' : '') + '</td>'
                    + '<td style="' + td + ';color:' + (p.qty < 0 ? 'var(--red)' : 'var(--green)') + ';font-weight:700">' + (p.qty < 0 ? '−' : '+') + this.n(Math.abs(p.lots), 0) + '</td><td style="' + td + '">' + this.n(p.qty, 0) + '</td><td style="' + td + '">' + this.n(p.avg) + '</td>'
                    + '<td style="' + td + '">' + this.n(p.ltp) + ' ' + this.pct(p.chg_pct) + (p.live ? '' : ' <span title="last known price" style="color:#a16207">*</span>') + '</td><td style="' + td + '">' + this.pnl(p.pnl) + '</td>'
-                   + '<td style="' + td + '"><button class="pt-x" data-k="' + this.e(p.key) + '" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-card);cursor:pointer;font-weight:700">Exit</button></td></tr>';
+                   + '<td style="' + td + '">' + exBtn(p.key, exOf(p.key).length) + '<button class="pt-x" data-k="' + this.e(p.key) + '" style="font-size:11.5px;padding:4px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-card);cursor:pointer;font-weight:700">Exit</button></td></tr>'
+                   + exRow(p.key, 7);
             });
         }
         h += '</tbody></table></div>' + (eq ? '' : '<div style="font-size:11px;color:var(--text-secondary);padding:6px 12px 10px">Premium received from selling is held until you close the position; losses on open positions reduce what\'s available. ' + (this.isMcx ? 'Expired contracts settle automatically after MCX closes on expiry day: futures at their last price, options at their value against the underlying future (in cash; on the real exchange an in-the-money option turns into a future).' : 'Expired contracts settle automatically at their value at 3:30 PM on expiry day.') + '</div>') + '</div>';
@@ -676,6 +770,8 @@ const Paper = {
                 } catch (e) { btn.disabled = false; this.toast(e.message, true); }
             });
         }));
+        el.querySelectorAll('.pt-ex').forEach(b => b.addEventListener('click', () => this.openExitForm(el, d, b.dataset.k, exOf(b.dataset.k))));
+        el.querySelectorAll('.pt-gx').forEach(b => b.addEventListener('click', () => this.openGroupExitForm(el, d, b.dataset.g, gOf(b.dataset.g))));
         el.querySelectorAll('.pt-xs').forEach(b => b.addEventListener('click', async () => {
             b.disabled = true;
             try { const r = await this.call('close', { body: { seg: this.tab, strategy: b.dataset.g } }); this.acct[this.tab] = r.account; this.toast('Strategy closed: all legs squared off.'); this.paintSummary(); this.paintPositions(); this.paintOrders(); }
@@ -683,7 +779,139 @@ const Paper = {
         }));
     },
 
+    _toggleExRow(el, k) {
+        const row = el.querySelector('.pt-exrow[data-k="' + CSS.escape(k) + '"]'); if (!row) return null;
+        if (row.style.display !== 'none') { row.style.display = 'none'; this._exOpen = null; return null; }
+        el.querySelectorAll('.pt-exrow, .pt-cvrow').forEach(r => { r.style.display = 'none'; });
+        this._cvOpen = null; this._exOpen = k; row.style.display = '';
+        return row;
+    },
+    _exInp(cls, v, ph) { return '<input class="' + cls + '" type="number" step="0.05" min="0" inputmode="decimal" placeholder="' + ph + '" value="' + (v || '') + '" style="width:110px;padding:5px 8px;border:1px solid var(--border-color);border-radius:6px;background:var(--bg-card);color:var(--text-primary)">'; },
+
+    openExitForm(el, d, key, cur) {
+        const row = this._toggleExRow(el, key); if (!row) return;
+        const p = d.positions.find(x => x.key === key) || {}, long = p.qty > 0, eq = this.tab === 'EQ';
+        const sl = (cur.find(o => o.kind === 'SL') || {}).trigger, tg = (cur.find(o => o.kind === 'TARGET') || {}).price;
+        const name = eq ? p.symbol : p.tsym, qtyTxt = eq ? this.n(Math.abs(p.qty), 0) + ' shares' : this.n(Math.abs(p.lots), 0) + ' lot' + (Math.abs(p.lots) > 1 ? 's' : '');
+        const unit = eq ? Math.abs(p.qty) : Math.abs(p.qty);
+        const btn = 'padding:6px 14px;border-radius:6px;font-weight:800;cursor:pointer';
+        row.firstElementChild.innerHTML = '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:12.5px">'
+            + '<b>' + this.e(name) + ' · ' + (long ? 'bought' : 'sold') + ' ' + qtyTxt + ' @ ' + this.n(p.avg) + ' · now ' + this.n(p.ltp) + '</b>'
+            + '<label>🛑 Stop-loss ' + this._exInp('pt-exsl', sl, long ? 'below ' + this.n(p.ltp) : 'above ' + this.n(p.ltp)) + '</label>'
+            + '<label>🎯 Target ' + this._exInp('pt-extg', tg, long ? 'above ' + this.n(p.ltp) : 'below ' + this.n(p.ltp)) + '</label>'
+            + '<button class="pt-exgo" style="' + btn + ';border:none;background:var(--text-accent);color:#fff">Save</button>'
+            + (cur.length ? '<button class="pt-exrm" style="' + btn + ';border:1px solid var(--red);color:var(--red);background:var(--bg-card)">Remove</button>' : '')
+            + '<button class="pt-exno" style="padding:6px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-card);cursor:pointer">Cancel</button></div>'
+            + '<div class="pt-exinfo" style="font-size:11.5px;color:var(--text-secondary);margin-top:6px;line-height:1.5"></div>'
+            + '<div style="font-size:11px;color:var(--text-secondary);margin-top:4px;line-height:1.5">For the whole position. The stop-loss closes it <b>at the market</b> as soon as the price ' + (long ? 'falls to' : 'rises to') + ' it (in a fast move or a gap it can fill worse than your price); the target closes it at your price or better. When one fills, the other is cancelled. Checked every few seconds while the market is open; stays until it fills, you remove it, or the position is closed.</div>';
+        const si = row.querySelector('.pt-exsl'), ti = row.querySelector('.pt-extg'), info = row.querySelector('.pt-exinfo');
+        const upd = () => {
+            const a = parseFloat(si.value), b = parseFloat(ti.value), parts = [];
+            if (a > 0) parts.push('If it hits ' + this.n(a) + ': ' + this.pnl((long ? a - p.avg : p.avg - a) * unit) + ' on this position');
+            if (b > 0) parts.push('if it reaches ' + this.n(b) + ': ' + this.pnl((long ? b - p.avg : p.avg - b) * unit));
+            info.innerHTML = parts.length ? parts.join(' · ') + ' (before charges)' : 'Fill one or both.';
+        };
+        si.addEventListener('input', upd); ti.addEventListener('input', upd); upd();
+        row.querySelector('.pt-exno').addEventListener('click', () => { row.style.display = 'none'; this._exOpen = null; });
+        const send = async (body, msg) => {
+            try {
+                const r = await this.call('exits', { body: Object.assign({ seg: this.tab, key }, body) });
+                this._exOpen = null; this.acct[this.tab] = r.account; this.toast(msg);
+                this.paintSummary(); this.paintPositions(); this.paintOrders();
+            } catch (e) { this.toast(e.message, true); }
+        };
+        row.querySelector('.pt-exgo').addEventListener('click', () => {
+            if (!(parseFloat(si.value) > 0) && !(parseFloat(ti.value) > 0)) return this.toast('Enter a stop-loss, a target, or both.', true);
+            send({ sl: si.value || null, target: ti.value || null }, 'Saved. ' + this.e(name) + ' will be closed automatically at your ' + [si.value ? 'stop-loss' : '', ti.value ? 'target' : ''].filter(Boolean).join(' or ') + '.');
+        });
+        const rm = row.querySelector('.pt-exrm'); if (rm) rm.addEventListener('click', () => send({}, 'Stop-loss / target removed.'));
+    },
+
+    openGroupExitForm(el, d, g, cur) {
+        const row = this._toggleExRow(el, 'g:' + g); if (!row) return;
+        const legs = d.positions.filter(x => x.strategy === g), tot = legs.reduce((a, x) => a + x.pnl, 0);
+        const btn = 'padding:6px 14px;border-radius:6px;font-weight:800;cursor:pointer';
+        cur = cur || {};
+        row.firstElementChild.innerHTML = '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:12.5px">'
+            + '<b>Exit all ' + legs.length + ' legs automatically when the open P&L (now ' + this.pnl(tot) + ')</b>'
+            + '<label>🛑 falls to −₹ ' + this._exInp('pt-gxl', cur.sl_loss, 'loss, e.g. 3000') + '</label>'
+            + '<label>🎯 or rises to +₹ ' + this._exInp('pt-gxp', cur.target_profit, 'profit, e.g. 5000') + '</label>'
+            + '<button class="pt-gxgo" style="' + btn + ';border:none;background:var(--text-accent);color:#fff">Save</button>'
+            + (cur.id ? '<button class="pt-gxrm" style="' + btn + ';border:1px solid var(--red);color:var(--red);background:var(--bg-card)">Remove</button>' : '')
+            + '<button class="pt-gxno" style="padding:6px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-card);cursor:pointer">Cancel</button></div>'
+            + '<div style="font-size:11px;color:var(--text-secondary);margin-top:6px;line-height:1.5">Amounts are the strategy\'s total open profit or loss in rupees (before exit charges). When either is reached, every leg is closed at the market together. Checked every few seconds while the market is open.</div>';
+        row.querySelector('.pt-gxno').addEventListener('click', () => { row.style.display = 'none'; this._exOpen = null; });
+        const send = async (body, msg) => {
+            try {
+                const r = await this.call('group-exit', { body: Object.assign({ seg: this.tab, group: g }, body) });
+                this._exOpen = null; this.acct[this.tab] = r.account; this.toast(msg);
+                this.paintSummary(); this.paintPositions(); this.paintOrders();
+            } catch (e) { this.toast(e.message, true); }
+        };
+        const li = row.querySelector('.pt-gxl'), pi = row.querySelector('.pt-gxp');
+        row.querySelector('.pt-gxgo').addEventListener('click', () => {
+            if (!(parseFloat(li.value) > 0) && !(parseFloat(pi.value) > 0)) return this.toast('Enter a loss amount, a profit amount, or both.', true);
+            send({ sl_loss: li.value || null, target_profit: pi.value || null }, 'Saved. The strategy will be exited automatically.');
+        });
+        const rm = row.querySelector('.pt-gxrm'); if (rm) rm.addEventListener('click', () => send({}, 'P&L exit removed.'));
+    },
+
+    // open (waiting) orders: limit entries, stop-losses, targets, strategy P&L exits
+    paintPending() {
+        const d = this.acct[this.tab], el = document.getElementById('pt-pend'); if (!d || !el) return;
+        const pd = d.pending || { open: [], recent: [] };
+        // tell the user when something filled since the last refresh
+        this._seenDone = this._seenDone || {};
+        const seen = this._seenDone[this.tab];
+        const doneIds = pd.recent.filter(o => o.status === 'filled' || o.status === 'rejected').map(o => o.id);
+        if (seen) pd.recent.filter(o => (o.status === 'filled' || o.status === 'rejected') && !seen.has(o.id) && !this._justPlaced).slice(0, 2)
+            .forEach(o => this.toast((o.status === 'filled' ? '✅ ' : '⚠️ ') + this.e(o.label || '') + ': ' + this.e(o.note || o.status), o.status !== 'filled'));
+        this._seenDone[this.tab] = new Set(doneIds);
+        if (!pd.open.length && !pd.recent.length) { el.innerHTML = ''; return; }
+        const kindTxt = o => o.kind === 'LIMIT' ? '<b style="color:' + (o.side === 'BUY' ? 'var(--green)' : 'var(--red)') + '">LIMIT ' + o.side + '</b>'
+            : o.kind === 'SL' ? '<b style="color:var(--red)">STOP-LOSS</b>' : o.kind === 'TARGET' ? '<b style="color:var(--green)">TARGET</b>' : '<b style="color:var(--text-accent)">P&L EXIT</b>';
+        const qty = o => o.lots ? o.lots + ' lot' + (o.lots > 1 ? 's' : '') : (o.qty ? this.n(o.qty, 0) : '');
+        const what = o => {
+            if (o.kind === 'GROUP') return 'exit all legs of <b>' + this.e(o.label) + '</b> when the open P&L reaches ' + [o.sl_loss ? '−' + this.rs(o.sl_loss, 0) : '', o.target_profit ? '+' + this.rs(o.target_profit, 0) : ''].filter(Boolean).join(' or ');
+            const nm = '<b>' + this.e(o.label) + '</b>' + (o.product ? ' <span style="color:var(--text-secondary)">' + (o.product === 'CNC' ? 'Delivery' : 'Intraday') + '</span>' : '');
+            if (o.kind === 'SL') return o.side.toLowerCase() + ' ' + qty(o) + ' ' + nm + ' at the market when the price ' + (o.side === 'SELL' ? 'falls to ' : 'rises to ') + '<b>' + this.n(o.trigger) + '</b>';
+            if (o.kind === 'TARGET') return o.side.toLowerCase() + ' ' + qty(o) + ' ' + nm + ' at <b>' + this.n(o.price) + '</b> or better';
+            const a = o.attach || {};
+            return o.side.toLowerCase() + ' ' + qty(o) + ' ' + nm + ' at <b>' + this.n(o.price) + '</b> or better' + (a.sl || a.target ? ' · then ' + [a.sl ? 'SL ' + this.n(a.sl) : '', a.target ? 'target ' + this.n(a.target) : ''].filter(Boolean).join(', ') : '');
+        };
+        const ltpOf = o => {
+            if (o.kind === 'GROUP') return '';
+            const p = d.positions.find(x => x.key === o.key || (this.tab === 'EQ' ? x.symbol === o.symbol : x.key === o.token));
+            const v = p ? p.ltp : (this.tab === 'EQ' && this.eqQuote && this.eqQuote.symbol === o.symbol ? this.eqQuote.ltp : null);
+            return v ? 'now ' + this.n(v) : '';
+        };
+        let h = '<div class="card" style="margin-bottom:12px;padding:12px 14px"><div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px"><div class="section-title" style="margin:0">⏳ Open orders (' + pd.open.length + ')</div><span style="font-size:11px;color:var(--text-secondary)">checked every few seconds while the market is open</span></div>';
+        if (!pd.open.length) h += '<div style="font-size:12.5px;color:var(--text-secondary);padding:8px 0">No orders waiting. Use <b>Limit</b> or <b>Stop-loss / Target</b> on the order form, or <b>+ SL/Target</b> on a position.</div>';
+        pd.open.forEach(o => {
+            h += '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:7px 0;border-top:1px solid rgba(15,23,42,0.05);font-size:12.5px">'
+               + '<span style="min-width:96px">' + kindTxt(o) + '</span><span style="flex:1;min-width:220px">' + what(o) + '</span>'
+               + '<span style="color:var(--text-secondary);font-size:11.5px">' + ltpOf(o) + (o.kind === 'LIMIT' ? ' · today only' : '') + '</span>'
+               + '<button class="pt-pc" data-id="' + o.id + '" style="font-size:11.5px;padding:3px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-card);cursor:pointer;font-weight:700">Cancel</button></div>';
+        });
+        if (pd.recent.length) {
+            const st = o => o.status === 'filled' ? '<span style="color:var(--green);font-weight:700">filled' + (o.fill_price ? ' @ ' + this.n(o.fill_price) : '') + '</span>' : o.status === 'rejected' ? '<span style="color:var(--red);font-weight:700">rejected</span>' : '<span style="color:var(--text-secondary);font-weight:700">cancelled</span>';
+            h += '<details style="margin-top:6px"' + (this._pendRecentOpen ? ' open' : '') + ' id="pt-pr"><summary style="cursor:pointer;font-size:12px;color:var(--text-secondary)">Recently filled / cancelled (' + pd.recent.length + ')</summary>';
+            pd.recent.forEach(o => {
+                h += '<div style="display:flex;gap:10px;flex-wrap:wrap;padding:5px 0;border-top:1px solid rgba(15,23,42,0.05);font-size:12px"><span style="color:var(--text-secondary);min-width:130px">' + this.e(o.closed || '') + '</span><span style="min-width:90px">' + kindTxt(o) + '</span><span style="flex:1;min-width:200px">' + what(o) + '</span><span>' + st(o) + (o.note && o.status !== 'filled' ? ' <i style="color:var(--text-secondary)">' + this.e(o.note) + '</i>' : '') + '</span></div>';
+            });
+            h += '</details>';
+        }
+        el.innerHTML = h + '</div>';
+        const det = document.getElementById('pt-pr'); if (det) det.addEventListener('toggle', () => { this._pendRecentOpen = det.open; });
+        el.querySelectorAll('.pt-pc').forEach(b => b.addEventListener('click', async () => {
+            b.disabled = true;
+            try { const r = await this.call('pending/cancel', { body: { seg: this.tab, id: b.dataset.id } }); this.acct[this.tab] = r.account; this.toast('Order cancelled.'); this.paintSummary(); this.paintPositions(); this.paintOrders(); }
+            catch (e) { b.disabled = false; this.toast(e.message, true); }
+        }));
+    },
+
     paintOrders() {
+        this.paintPending();
         const d = this.acct[this.tab], el = document.getElementById('pt-orders'); if (!d || !el) return;
         if (!d.orders.length) { el.innerHTML = ''; return; }
         const open = this.ls_open = this.ls_open === undefined ? false : this.ls_open;
