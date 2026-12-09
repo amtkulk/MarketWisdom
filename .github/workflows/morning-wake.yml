@@ -1,0 +1,14 @@
+# Wakes the site before the 8 AM scanner run (in case Azure put it to sleep overnight).
+# The server starts the scans itself; this only visits the site. 7:50, 8:05 and 8:20 AM IST.
+name: morning-wake
+on:
+  schedule:
+    - cron: "20,35,50 2 * * *"
+  workflow_dispatch: {}
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Visit the site
+        run: curl -sS -m 90 -o /dev/null -w "HTTP %{http_code} in %{time_total}s\n" https://marketwisdom.co.in/api/version || true

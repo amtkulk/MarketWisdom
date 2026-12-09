@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v90"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v91"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -306,6 +306,11 @@ def _start_background_readers():
         ipo.ensure_started()                      # IPO list + grey market premium, every 30 min (7 AM–11 PM)
     except Exception as e:
         print(f"[IPO] poller start failed: {e}")
+    try:
+        import scanner_auto
+        scanner_auto.ensure_started(_scanner_run_blocking)   # every scanner at 8 AM after a trading day
+    except Exception as e:
+        print(f"[ScannerAuto] start failed: {e}")
 
 
 @app.route("/api/version")
@@ -3573,6 +3578,51 @@ def api_screener_results():
     data["timestamp"] = updated_at
     data["empty"] = False
     return jsonify(data)
+
+
+def _scanner_run_blocking(market):
+    """Used by the 8 AM auto-run: run one scanner to the end (or wait for a scan someone already started)."""
+    with _screener_lock:
+        busy = _screener_state.get(market, {}).get("status") == "running"
+        if not busy:
+            _screener_state[market] = {"status": "running", "by": "auto"}
+    if busy:
+        for _ in range(60 * 60 // 10):               # someone else's scan of the same market: wait for it
+            time.sleep(10)
+            with _screener_lock:
+                st = _screener_state.get(market, {})
+            if st.get("status") != "running":
+                return st.get("status") == "done", st.get("error") or "finished (started by a user)"
+        return False, "an earlier scan is still running after 1 hour"
+    _run_screener_background(market)
+    with _screener_lock:
+        st = _screener_state.get(market, {})
+    return st.get("status") == "done", st.get("error") or ""
+
+
+@app.route("/api/scanners/auto")
+def api_scanners_auto_status():
+    """Admin: what the 8 AM auto-run did (per scanner: ok/failed, seconds taken)."""
+    u, err = _require_admin()
+    if err:
+        return err
+    import scanner_auto
+    return jsonify(scanner_auto.status())
+
+
+@app.route("/api/scanners/auto/run", methods=["POST"])
+def api_scanners_auto_run():
+    """Admin: run every scanner now, one after another (same as the 8 AM run)."""
+    u, err = _require_admin()
+    if err:
+        return err
+    import scanner_auto
+    scanner_auto.ensure_started(_scanner_run_blocking)
+    if scanner_auto.status()["running"]:
+        return jsonify({"status": "already_running"})
+    threading.Thread(target=scanner_auto.run_all, kwargs={"who": u.get("email", "admin")}, daemon=True,
+                     name="scanner-auto-now").start()
+    return jsonify({"status": "started"})
 
 
 # ── Corporate Action New Orders (BSE "Award of Order / Receipt of Order") ──
