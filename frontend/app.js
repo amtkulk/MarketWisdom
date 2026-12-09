@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v89',
+    VERSION: 'v90',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -1928,7 +1928,8 @@ const app = {
         // bar for "times subscribed": 1× (fully subscribed) sits at 35%, 100× fills the bar
         const subW = v => v <= 0 ? 0 : v < 1 ? v * 35 : 35 + 65 * Math.min(1, Math.log10(v) / 2);
         const subsBlock = (x) => {
-            const sb = x.subs; if (!sb) return '';
+            const sb = x.subs;
+            if (!sb) return x.status === 'open' ? '<div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border-color);font-size:11.5px;color:var(--text-secondary)"><span style="' + lbl + '">SUBSCRIPTION</span> · fetching the latest QIB / HNI / Retail figures from NSE & BSE — they appear here within the hour.</div>' : '';
             const row = (lab, v, extra) => (v === null || v === undefined) ? '' :
                 '<div style="display:grid;grid-template-columns:96px 1fr 52px;gap:8px;align-items:center;margin-top:5px">'
                 + '<div style="font-size:12px">' + lab + '</div>'

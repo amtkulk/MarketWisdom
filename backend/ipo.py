@@ -226,16 +226,51 @@ def _nse_rows(data, status):
     return out
 
 
-def fetch_nse():
+_nse_sess = {"s": None, "at": 0.0}
+
+
+def nse_get(path):
+    """NSE JSON the way a browser gets it: Chrome-like TLS, cookies from the IPO page, then the API.
+    NSE refuses plain scripts from cloud servers far more often than a real browser session.
+    Falls back to the app's own NSE helper."""
+    errs = []
+    try:
+        from curl_cffi import requests as cffi
+        for attempt in range(2):
+            if _nse_sess["s"] is None or time.time() - _nse_sess["at"] > 240 or attempt:
+                ss = cffi.Session(impersonate="chrome120")
+                ss.get("https://www.nseindia.com/market-data/all-upcoming-issues-ipo",
+                       headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+                                "Accept-Language": "en-US,en;q=0.9"}, timeout=12)
+                _nse_sess.update(s=ss, at=time.time())
+            r = _nse_sess["s"].get("https://www.nseindia.com" + path, timeout=12,
+                                    headers={"User-Agent": UA, "Accept": "application/json, text/plain, */*",
+                                             "Referer": "https://www.nseindia.com/market-data/all-upcoming-issues-ipo",
+                                             "X-Requested-With": "XMLHttpRequest"})
+            if r.status_code == 200 and r.text.lstrip()[:1] in "[{":
+                return r.json()
+            errs.append("HTTP %s" % r.status_code)
+            _nse_sess["s"] = None
+    except Exception as e:
+        errs.append(str(e).splitlines()[0][:60])
+        _nse_sess["s"] = None
     g = _state.get("nse_get")
-    if not g:
-        return [], ["not configured"]
+    if g:
+        d = g(path)
+        if d is not None:
+            return d
+    _state["last_err"]["nse"] = ", ".join(dict.fromkeys(errs)) or "no answer"
+    return None
+
+
+def fetch_nse():
+    g = nse_get
     rows, errs = [], []
     for ep, st in (("/api/ipo-current-issue", "open"), ("/api/all-upcoming-issues?category=ipo", "upcoming")):
         try:
             d = g(ep)
             if d is None:
-                errs.append(ep + ": no answer")
+                errs.append(ep.split("?")[0] + ": " + _state["last_err"].get("nse", "no answer"))
                 continue
             rows += _nse_rows(d, st)
         except Exception as e:
@@ -363,10 +398,8 @@ def _nice_time(t):
 
 
 def fetch_nse_subs(items):
-    g = _state.get("nse_get")
+    g = nse_get
     got, errs = 0, []
-    if not g:
-        return got, errs
     today = now_ist().date().isoformat()
     for it in items:
         if not it.get("symbol") or status_of(it) != "open" and it.get("close") != today:
@@ -377,6 +410,8 @@ def fetch_nse_subs(items):
             if s.get("total") is not None or len(s) > 2:
                 set_subs(it, s, "nse")
                 got += 1
+            elif d is None:
+                errs.append(it["symbol"] + ": " + _state["last_err"].get("nse", "no answer"))
         except Exception as e:
             errs.append(str(e)[:60])
     return got, errs
@@ -684,7 +719,11 @@ def refresh(force_ai=False, allow_ai=True):
         srcs["nse_subscription"] = {"ok": bool(nse_subs), "rows": nse_subs, "err": nse_sub_err[:2], "at": now_ist().strftime("%d %b %H:%M")}
         if allow_ai or force_ai:
             n = now_ist()
-            if (force_ai or time.time() - store.get("ai_subs_at", 0) >= 3600) and dt.time(10, 0) <= n.time() <= dt.time(20, 30):
+            today = n.date().isoformat()
+            bidding = [i for i in items if status_of(i) == "open" or i.get("close") == today]
+            missing = [i for i in bidding if (i.get("subs") or {}).get("total") is None]
+            due = time.time() - store.get("ai_subs_at", 0) >= 3600
+            if bidding and (force_ai or due and (missing or dt.time(10, 0) <= n.time() <= dt.time(23, 30))):
                 g, e = fetch_ai_subs(items)
                 store["ai_subs_at"] = time.time()
                 srcs["ai_subscription"] = {"ok": not e or bool(g), "rows": g, "err": e[:2], "at": n.strftime("%d %b %H:%M")}
