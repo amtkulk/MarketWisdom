@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v91"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v92"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -311,6 +311,11 @@ def _start_background_readers():
         scanner_auto.ensure_started(_scanner_run_blocking)   # every scanner at 8 AM after a trading day
     except Exception as e:
         print(f"[ScannerAuto] start failed: {e}")
+    try:
+        import oi_writers
+        oi_writers.ensure_started()                # Nifty option OI every 3 min in market hours
+    except Exception as e:
+        print(f"[OI writers] start failed: {e}")
 
 
 @app.route("/api/version")
@@ -3130,6 +3135,25 @@ def _nifty_session(chart):
         return {"date": b["date"], "open": b["open"], "high": b["high"], "low": b["low"],
                 "ltp": (chart or {}).get("current_price"), "source": "Yahoo Finance"}
     return None
+
+
+@app.route("/api/nifty/oi-writers")
+def api_oi_writers():
+    """Calls vs puts written today near the money (ATM ± 2), weekly or monthly expiry."""
+    import oi_writers
+    oi_writers.ensure_started()
+    which = request.args.get("expiry", "weekly")
+    which = which if which in ("weekly", "monthly") else "weekly"
+    try:
+        width = max(1, min(5, int(request.args.get("width", 2))))
+    except ValueError:
+        width = 2
+    try:
+        return jsonify(oi_writers.view("NIFTY", which, width=width))
+    except Exception as e:
+        import traceback
+        print(traceback.format_exc())
+        return jsonify({"empty": True, "message": "Could not build the option-writers view: " + str(e)[:120]}), 200
 
 
 @app.route("/api/nifty")

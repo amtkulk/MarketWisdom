@@ -43,12 +43,14 @@ def _parse_date(s):
 
 
 def parse_bhavcopy(raw_zip):
-    """zip bytes → {'trade_date': iso, 'symbols': {SYM: {expiry_iso: {'ce','pe','ce_chg','pe_chg'}}}, 'spot': {SYM: px}}."""
+    """zip bytes → {'trade_date': iso, 'symbols': {SYM: {expiry_iso: {'ce','pe','ce_chg','pe_chg'}}}, 'spot': {SYM: px},
+    'strikes': {SYM: {expiry_iso: {strike: [ce_oi, pe_oi]}}}} (strike-wise only for the next 70 days of expiries)."""
     zf = zipfile.ZipFile(io.BytesIO(raw_zip))
     name = next(n for n in zf.namelist() if n.lower().endswith(".csv"))
     text = io.TextIOWrapper(zf.open(name), encoding="utf-8-sig", newline="")
     rd = csv.DictReader(text)
-    out, spot, tdate = {}, {}, None
+    out, spot, tdate, strikes = {}, {}, None, {}
+    horizon = (now_ist().date() + dt.timedelta(days=70)).isoformat()
     for r in rd:
         sym = (r.get("TckrSymb") or "").strip().upper()
         if sym not in SYMBOLS:
@@ -69,6 +71,15 @@ def parse_bhavcopy(raw_zip):
         k = "ce" if ot == "CE" else "pe"
         a[k] += oi
         a[k + "_chg"] += chg
+        if exp.isoformat() <= horizon:
+            try:
+                sp = float(r.get("StrkPric") or 0)
+            except ValueError:
+                sp = 0
+            if sp > 0:
+                key = ("%g" % sp)
+                cell = strikes.setdefault(sym, {}).setdefault(exp.isoformat(), {}).setdefault(key, [0.0, 0.0])
+                cell[0 if ot == "CE" else 1] += oi
         try:
             px = float(r.get("UndrlygPric") or 0)
             if px > 0:
@@ -77,7 +88,7 @@ def parse_bhavcopy(raw_zip):
             pass
     if not out:
         raise ValueError("no index options found in the file")
-    return {"trade_date": tdate.isoformat() if tdate else None, "symbols": out, "spot": spot}
+    return {"trade_date": tdate.isoformat() if tdate else None, "symbols": out, "spot": spot, "strikes": strikes}
 
 
 def _candidate_dates(now=None):
@@ -125,9 +136,12 @@ def latest(download=None, now=None):
         data = _mem["data"] or _load_saved()
         _mem["data"] = data
         newest_possible = _candidate_dates(now)[0].isoformat()
+        old = None
+        if data and "strikes" not in data and not _mem.get("upgraded"):   # saved by an older version:
+            old, data, _mem["checked"], _mem["upgraded"] = data, None, 0, True  # fetch again for strike-wise OI
         fresh = data and data.get("trade_date") == newest_possible
         if fresh or time.time() - _mem["checked"] < RECHECK_SECS:
-            return data
+            return data or old
         _mem["checked"] = time.time()
         have = (data or {}).get("trade_date") or ""
         for d in _candidate_dates(now):
@@ -150,7 +164,9 @@ def latest(download=None, now=None):
             _mem["data"] = parsed
             _save(parsed)
             return parsed
-        return data
+        if data is None and old is not None:
+            _mem["data"] = old
+        return data or old
 
 
 def pick_expiries(expiries, today=None):

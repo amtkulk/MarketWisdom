@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v91',
+    VERSION: 'v92',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -4888,6 +4888,7 @@ const app = {
                 </div>
                 <button class="btn" id="btn-nifty" style="padding:8px 16px;font-size:12px">🔄 Refresh</button>
             </div>
+            <div id="oiw-box" style="margin-bottom:16px"></div>
             <div id="nifty-content">
                  <div class="card" style="text-align:center;padding:40px">
                     <div class="big-spinner"></div>
@@ -5225,8 +5226,132 @@ const app = {
         btn.addEventListener('click', () => {
             document.getElementById('nifty-content').innerHTML = `<div class="card" style="text-align:center;padding:40px"><div class="big-spinner"></div></div>`;
             load();
+            this.renderOiWriters();
         });
         load();
+        this.renderOiWriters();                     // its own section: loads independently of the rest of the page
+    },
+
+    // ── Option writers: calls vs puts written today, ATM ± 2 (Nifty page) ──
+    renderOiWriters() {
+        const box = document.getElementById('oiw-box'); if (!box) return;
+        const st = this._oiw = this._oiw || { which: 'weekly', hover: null };
+        const L = v => (v === null || v === undefined) ? '—' : v === 0 ? '0' : (v / 1e5).toFixed(Math.abs(v) >= 1e7 ? 0 : Math.abs(v) >= 1e5 ? 1 : 2) + ' L';
+        const S = v => (v === null || v === undefined) ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + L(Math.abs(v));
+        const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+        const dS = iso => { if (!iso) return ''; const p = iso.split('-'); return (+p[2]) + ' ' + MON[+p[1] - 1]; };
+        const CE = '#dc2626', PE = '#16a34a';
+
+        const chart = (d) => {
+            const bw = (box.clientWidth || 760) - 36, narrow = bw < 560;
+            const W = Math.max(300, Math.min(900, bw)), H = narrow ? 220 : 270, pl = narrow ? 50 : 58, pr = narrow ? 44 : 56, pt = 14, pb = 30, n = d.times.length;
+            const all = d.ce_writing.concat(d.pe_writing, [0]);
+            let lo = Math.min(...all), hi = Math.max(...all);
+            if (hi - lo < 1) { hi += 1; lo -= 1; }
+            const pad = (hi - lo) * 0.1; hi += pad; lo -= (lo < 0 ? pad : 0);
+            const x = i => pl + (n <= 1 ? (W - pl - pr) / 2 : i * (W - pl - pr) / (n - 1));
+            const y = v => pt + (hi - v) / (hi - lo) * (H - pt - pb);
+            const sp = d.spot_series, smin = Math.min(...sp), smax = Math.max(...sp), sr = (smax - smin) || 1;
+            const ys = v => pt + (1 - (v - smin) / sr) * (H - pt - pb) * 0.9 + (H - pt - pb) * 0.05;
+            const path = (arr, f) => arr.map((v, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ',' + f(v).toFixed(1)).join('');
+            let g = '';
+            for (let k = 0; k <= 4; k++) {                         // gridlines + left axis (lakh shares)
+                const v = lo + (hi - lo) * k / 4, yy = y(v);
+                g += '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + yy.toFixed(1) + '" y2="' + yy.toFixed(1) + '" stroke="rgba(15,23,42,0.07)"/>'
+                   + '<text x="' + (pl - 6) + '" y="' + (yy + 4).toFixed(1) + '" text-anchor="end" font-size="10.5" fill="var(--text-secondary)">' + S(v) + '</text>';
+            }
+            g += '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + y(0).toFixed(1) + '" y2="' + y(0).toFixed(1) + '" stroke="rgba(15,23,42,0.35)" stroke-dasharray="3 3"/>';
+            g += '<text x="' + (W - pr + 6) + '" y="' + (ys(smax) + 4).toFixed(1) + '" font-size="10.5" fill="var(--text-secondary)">' + Math.round(smax).toLocaleString('en-IN') + '</text>'
+               + '<text x="' + (W - pr + 6) + '" y="' + (ys(smin) + 4).toFixed(1) + '" font-size="10.5" fill="var(--text-secondary)">' + Math.round(smin).toLocaleString('en-IN') + '</text>';
+            const ticks = n <= 1 ? [0] : narrow ? [...new Set([0, Math.round((n - 1) / 2), n - 1])] : [...new Set([0, Math.round((n - 1) / 4), Math.round((n - 1) / 2), Math.round(3 * (n - 1) / 4), n - 1])];
+            ticks.forEach(i => { g += '<text x="' + x(i).toFixed(1) + '" y="' + (H - 9) + '" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">' + d.times[i] + '</text>'; });
+            g += '<path d="' + path(sp, ys) + '" fill="none" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="2 2"/>';
+            g += '<path d="' + path(d.ce_writing, y) + '" fill="none" stroke="' + CE + '" stroke-width="2.4" stroke-linejoin="round"/>';
+            g += '<path d="' + path(d.pe_writing, y) + '" fill="none" stroke="' + PE + '" stroke-width="2.4" stroke-linejoin="round"/>';
+            if (n === 1) g += '<circle cx="' + x(0) + '" cy="' + y(d.ce_writing[0]) + '" r="3.5" fill="' + CE + '"/><circle cx="' + x(0) + '" cy="' + y(d.pe_writing[0]) + '" r="3.5" fill="' + PE + '"/>';
+            const li = n - 1;                                       // end labels
+            g += '<circle cx="' + x(li) + '" cy="' + y(d.ce_writing[li]) + '" r="3.5" fill="' + CE + '"/><circle cx="' + x(li) + '" cy="' + y(d.pe_writing[li]) + '" r="3.5" fill="' + PE + '"/>';
+            g += '<g id="oiw-hov" style="display:none"><line id="oiw-hl" y1="' + pt + '" y2="' + (H - pb) + '" stroke="rgba(15,23,42,0.3)"/><circle id="oiw-hc" r="4" fill="' + CE + '"/><circle id="oiw-hp" r="4" fill="' + PE + '"/></g>';
+            return { svg: '<svg id="oiw-svg" viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block;touch-action:pan-y" role="img" aria-label="Calls written versus puts written today">' + g + '<rect id="oiw-hit" x="' + pl + '" y="' + pt + '" width="' + (W - pl - pr) + '" height="' + (H - pt - pb) + '" fill="transparent"/></svg>', x, y, W, n, pl, pr };
+        };
+
+        const paint = (d) => {
+            if (!document.getElementById('oiw-box')) return;
+            const tab = (k, lab) => '<button class="oiw-t" data-k="' + k + '" style="padding:6px 14px;border-radius:18px;font-weight:700;font-size:12.5px;cursor:pointer;border:1px solid ' + (st.which === k ? 'var(--text-accent);background:var(--text-accent);color:#fff' : 'var(--border-color);background:var(--bg-card);color:var(--text-secondary)') + '">' + lab + '</button>';
+            let h = '<div class="card" style="padding:16px 18px">'
+                + '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">'
+                + '<div><div class="section-title" style="margin:0">✍️ Option Writers — Calls vs Puts (ATM ± 2)</div>'
+                + '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:3px;line-height:1.5">Nifty call and put open interest <b>added today</b> at the 5 strikes around the current price — i.e. fresh writing (selling). Updated every 3 minutes while the market is open.</div></div>'
+                + '<div style="display:flex;gap:6px">' + tab('weekly', 'Weekly' + (d && d.weekly ? ' · ' + dS(d.weekly) : '')) + tab('monthly', 'Monthly' + (d && d.monthly ? ' · ' + dS(d.monthly) : '')) + '</div></div>';
+            if (!d || d.empty) {
+                h += '<div style="padding:24px;text-align:center;color:var(--text-secondary);font-size:13px">' + ((d && d.message) || 'Loading…') + '</div></div>';
+                box.innerHTML = h; wire(); return;
+            }
+            const c = d.ce_writing[d.ce_writing.length - 1], p = d.pe_writing[d.pe_writing.length - 1];
+            const tone = d.reading.tone, tc = tone === 'bull' ? 'var(--green)' : tone === 'bear' ? 'var(--red)' : 'var(--text-secondary)', tb = tone === 'bull' ? 'rgba(22,163,74,0.08)' : tone === 'bear' ? 'rgba(220,38,38,0.07)' : 'rgba(15,23,42,0.05)';
+            const chip = (lab, val, col) => '<div style="padding:8px 12px;border-radius:10px;background:rgba(15,23,42,0.035);min-width:120px"><div style="font-size:10.5px;color:var(--text-secondary);font-weight:700">' + lab + '</div><div style="font-size:17px;font-weight:800;color:' + col + '">' + val + '</div></div>';
+            h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">'
+                + chip('CALLS WRITTEN TODAY', S(c), CE) + chip('PUTS WRITTEN TODAY', S(p), PE)
+                + chip('PUT ÷ CALL WRITING', d.pcr_change !== null && d.pcr_change !== undefined ? d.pcr_change.toFixed(2) : '—', 'var(--text-primary)')
+                + chip('NIFTY · ATM', Math.round(d.spot).toLocaleString('en-IN') + ' · ' + d.atm, 'var(--text-primary)') + '</div>';
+            h += '<div style="margin-top:10px;padding:9px 12px;border-radius:10px;background:' + tb + ';color:' + tc + ';font-size:13px;font-weight:700;line-height:1.5">' + d.reading.text + '</div>';
+            const ch = chart(d);
+            h += '<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;margin:12px 0 4px;align-items:center">'
+                + '<span><span style="display:inline-block;width:18px;height:3px;background:' + CE + ';vertical-align:middle"></span> Calls written (resistance)</span>'
+                + '<span><span style="display:inline-block;width:18px;height:3px;background:' + PE + ';vertical-align:middle"></span> Puts written (support)</span>'
+                + '<span style="color:var(--text-secondary)"><span style="display:inline-block;width:18px;border-top:1.5px dashed #94a3b8;vertical-align:middle"></span> Nifty (right scale)</span>'
+                + '<span id="oiw-tip" style="margin-left:auto;color:var(--text-secondary);font-variant-numeric:tabular-nums">' + d.times[d.times.length - 1] + ' · CE ' + S(c) + ' · PE ' + S(p) + '</span></div>';
+            h += '<div style="position:relative">' + ch.svg + '</div>';
+            // strike table
+            const td = 'padding:6px 8px;border-bottom:1px solid rgba(15,23,42,0.06);text-align:right;font-variant-numeric:tabular-nums';
+            const cc = v => v === null || v === undefined ? 'var(--text-secondary)' : v > 0 ? 'inherit' : 'var(--text-secondary)';
+            const nw = (box.clientWidth || 760) < 600, hideOi = nw ? ';display:none' : '';
+            h += '<div style="overflow-x:auto;margin-top:12px"><table style="width:100%;border-collapse:collapse;font-size:12.5px"><thead><tr style="color:var(--text-secondary);font-size:11px">'
+                + '<th style="' + td + hideOi + '">Call OI</th><th style="' + td + ';color:' + CE + '">Calls written' + (nw ? '' : ' today') + '</th><th style="' + td + ';text-align:center">Strike</th><th style="' + td + ';text-align:left;color:' + PE + '">Puts written' + (nw ? '' : ' today') + '</th><th style="' + td + ';text-align:left' + hideOi + '">Put OI</th></tr></thead><tbody>';
+            const maxChg = Math.max(1, ...d.table.map(r => Math.max(Math.abs(r.ce_chg || 0), Math.abs(r.pe_chg || 0))));
+            const bar = (v, col, side) => v ? '<span style="display:inline-block;height:6px;border-radius:3px;background:' + col + ';opacity:' + (v > 0 ? 0.8 : 0.3) + ';width:' + Math.round(Math.abs(v) / maxChg * (nw ? 28 : 60)) + 'px;vertical-align:middle;margin-' + side + ':6px"></span>' : '';
+            d.table.forEach(r => {
+                const a = r.atm ? ';background:rgba(79,70,229,0.06);font-weight:800' : '';
+                h += '<tr><td style="' + td + a + hideOi + '">' + L(r.ce_oi) + '</td>'
+                    + '<td style="' + td + a + ';color:' + cc(r.ce_chg) + '">' + bar(r.ce_chg, CE, 'right') + S(r.ce_chg) + '</td>'
+                    + '<td style="' + td + a + ';text-align:center">' + r.strike + (r.atm ? ' <span style="font-size:10px;color:var(--text-accent)">ATM</span>' : '') + '</td>'
+                    + '<td style="' + td + a + ';text-align:left;color:' + cc(r.pe_chg) + '">' + S(r.pe_chg) + bar(r.pe_chg, PE, 'left') + '</td>'
+                    + '<td style="' + td + a + ';text-align:left' + hideOi + '">' + L(r.pe_oi) + '</td></tr>';
+            });
+            h += '</tbody></table></div>';
+            h += '<div style="font-size:11px;color:var(--text-secondary);margin-top:8px;line-height:1.6">Figures are in shares (L = lakh). "Written today" = open interest now minus at the ' + d.baseline + '; a minus means positions were closed. '
+                + 'Expiry ' + dS(d.expiry) + (d.same_contract ? ' (this week\'s expiry is also the monthly one)' : '') + '. '
+                + (d.market_open ? 'Last reading ' + d.updated + '.' : 'Market closed — showing ' + (d.day ? dS(d.day) : '') + ' up to ' + d.updated + '.')
+                + ' Live OI from Angel One; previous close from NSE\'s end-of-day F&amp;O file. Call writers usually defend strikes above the market (resistance), put writers strikes below it (support). Not a trading signal on its own.</div>';
+            box.innerHTML = h + '</div>';
+            wire();
+            // hover read-out
+            const svg = document.getElementById('oiw-svg'), hit = document.getElementById('oiw-hit');
+            if (svg && hit && d.times.length > 1) {
+                const move = (ev) => {
+                    const r = svg.getBoundingClientRect(), px = (ev.touches ? ev.touches[0].clientX : ev.clientX) - r.left;
+                    const vx = px / r.width * ch.W;
+                    const i = Math.max(0, Math.min(ch.n - 1, Math.round((vx - ch.pl) / ((ch.W - ch.pl - ch.pr) / (ch.n - 1)))));
+                    const g = document.getElementById('oiw-hov'); g.style.display = '';
+                    const xx = ch.x(i);
+                    document.getElementById('oiw-hl').setAttribute('x1', xx); document.getElementById('oiw-hl').setAttribute('x2', xx);
+                    const hc = document.getElementById('oiw-hc'), hp = document.getElementById('oiw-hp');
+                    hc.setAttribute('cx', xx); hc.setAttribute('cy', ch.y(d.ce_writing[i])); hp.setAttribute('cx', xx); hp.setAttribute('cy', ch.y(d.pe_writing[i]));
+                    document.getElementById('oiw-tip').innerHTML = d.times[i] + ' · Nifty ' + Math.round(d.spot_series[i]).toLocaleString('en-IN') + ' · <b style="color:' + CE + '">CE ' + S(d.ce_writing[i]) + '</b> · <b style="color:' + PE + '">PE ' + S(d.pe_writing[i]) + '</b>';
+                };
+                hit.addEventListener('mousemove', move); hit.addEventListener('touchmove', move, { passive: true });
+                hit.addEventListener('mouseleave', () => { document.getElementById('oiw-hov').style.display = 'none'; });
+            }
+        };
+        const wire = () => box.querySelectorAll('.oiw-t').forEach(b => b.addEventListener('click', () => { st.which = b.dataset.k; load(); }));
+        const load = async () => {
+            try { paint(await api.fetchOiWriters(st.which)); }
+            catch (e) { if (document.getElementById('oiw-box')) { paint({ empty: true, message: 'Could not load: ' + e.message }); } }
+        };
+        paint(null);
+        load();
+        clearInterval(this._oiwTimer);
+        this._oiwTimer = setInterval(() => { if (!document.getElementById('oiw-box')) return clearInterval(this._oiwTimer); if (!document.hidden) load(); }, 3 * 60 * 1000);
     },
 
     drawChart(canvasId, ohlcv) {

@@ -315,6 +315,14 @@ const api = {
         return data;
     },
 
+    async fetchOiWriters(expiry) {
+        const res = await fetch(`${API_BASE_URL}/nifty/oi-writers?expiry=${encodeURIComponent(expiry || 'weekly')}`, { cache: 'no-store' });
+        let data;
+        try { data = await res.json(); } catch(e) { throw new Error(`Server error (Status: ${res.status}).`); }
+        if (!res.ok) throw new Error(data.message || data.error || 'Failed to load option writers');
+        return data;
+    },
+
     async fetchIpo() {
         const res = await fetch(`${API_BASE_URL}/ipo`, { cache: 'no-store' });
         let data;
