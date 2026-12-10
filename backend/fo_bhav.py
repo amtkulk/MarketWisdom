@@ -169,6 +169,44 @@ def latest(download=None, now=None):
         return data or old
 
 
+_day_miss = {}
+
+
+def for_date(d, download=None):
+    """Strike-wise OI from the end-of-day file of one past trading day: {'trade_date', 'strikes', 'spot'} or None.
+    Kept in the database once fetched (only the strike-wise part)."""
+    iso = d.isoformat()
+    key = "fo_bhav_day:" + iso
+    if _mem.get("data") and (_mem["data"] or {}).get("trade_date") == iso and _mem["data"].get("strikes"):
+        return _mem["data"]
+    try:
+        from database import get_screener_results
+        got, _ = get_screener_results(key)
+        if isinstance(got, dict) and got.get("strikes"):
+            return got
+    except Exception:
+        pass
+    if time.time() - _day_miss.get(iso, 0) < 1800:
+        return None
+    try:
+        raw = (download or _download)(d)
+        if not raw:
+            _day_miss[iso] = time.time()
+            return None
+        parsed = parse_bhavcopy(raw)
+        slim = {"trade_date": parsed.get("trade_date") or iso, "strikes": parsed.get("strikes") or {}, "spot": parsed.get("spot") or {}}
+        try:
+            from database import save_screener_results
+            save_screener_results(key, slim)
+        except Exception as e:
+            print(f"[FO bhav] save day {iso}: {e}")
+        return slim
+    except Exception as e:
+        print(f"[FO bhav] day {iso}: {e}")
+        _day_miss[iso] = time.time()
+        return None
+
+
 def pick_expiries(expiries, today=None):
     """(weekly, monthly) from expiry ISO dates: nearest live expiry, and the last expiry in
     that expiry's month (the monthly contract). For indices with only monthly options

@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v92',
+    VERSION: 'v93',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -4889,6 +4889,7 @@ const app = {
                 <button class="btn" id="btn-nifty" style="padding:8px 16px;font-size:12px">🔄 Refresh</button>
             </div>
             <div id="oiw-box" style="margin-bottom:16px"></div>
+            <div id="oims-box" style="margin-bottom:16px"></div>
             <div id="nifty-content">
                  <div class="card" style="text-align:center;padding:40px">
                     <div class="big-spinner"></div>
@@ -5227,9 +5228,143 @@ const app = {
             document.getElementById('nifty-content').innerHTML = `<div class="card" style="text-align:center;padding:40px"><div class="big-spinner"></div></div>`;
             load();
             this.renderOiWriters();
+            this.renderOiStrikes();
         });
         load();
-        this.renderOiWriters();                     // its own section: loads independently of the rest of the page
+        this.renderOiWriters();
+        this.renderOiStrikes();                     // its own section: loads independently of the rest of the page
+    },
+
+    // ── Strike-wise open interest over several sessions (multi-strike chart, Nifty page) ──
+    renderOiStrikes() {
+        const box = document.getElementById('oims-box'); if (!box) return;
+        const st = this._oims = this._oims || { which: 'weekly', days: 4, sel: null, nifty: false, data: null };
+        const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+        const dS = iso => { if (!iso) return ''; const p = iso.split('-'); return (+p[2]) + ' ' + MON[+p[1] - 1]; };
+        const t12 = t => { const [h, m] = t.split(':').map(Number); return ((h % 12) || 12) + ':' + String(m).padStart(2, '0') + ' ' + (h < 12 ? 'AM' : 'PM'); };
+        const F = v => v === null || v === undefined ? '—' : v >= 1e7 ? (v / 1e7).toFixed(2) + ' Cr' : (v / 1e5).toFixed(v >= 1e6 ? 1 : 2) + ' L';
+        const Fa = v => v >= 1e7 ? (v / 1e7).toFixed(v >= 1e8 ? 0 : 1) + 'Cr' : v >= 1e5 ? Math.round(v / 1e5) + 'L' : v > 0 ? (v / 1e5).toFixed(1) + 'L' : '0';
+        const CEC = ['#e11d48', '#f97316', '#c026d3', '#b45309', '#7f1d1d'], PEC = ['#16a34a', '#0d9488', '#65a30d', '#0369a1', '#4d7c0f'];
+        const colour = (d) => { const m = {}; ['CE', 'PE'].forEach(t => d.series.filter(s => s.type === t).forEach((s, i) => { m[s.id] = (t === 'CE' ? CEC : PEC)[i % 5]; })); return m; };
+
+        const paint = () => {
+            const d = st.data;
+            if (!document.getElementById('oims-box')) return;
+            const tab = (k, lab) => '<button class="oims-t" data-k="' + k + '" style="padding:6px 14px;border-radius:18px;font-weight:700;font-size:12.5px;cursor:pointer;border:1px solid ' + (st.which === k ? 'var(--text-accent);background:var(--text-accent);color:#fff' : 'var(--border-color);background:var(--bg-card);color:var(--text-secondary)') + '">' + lab + '</button>';
+            const dayb = k => '<button class="oims-d" data-k="' + k + '" style="padding:4px 10px;border-radius:14px;font-size:12px;cursor:pointer;border:1px solid ' + (st.days === k ? 'var(--text-accent);color:var(--text-accent);font-weight:800' : 'var(--border-color);color:var(--text-secondary)') + ';background:var(--bg-card)">' + k + 'D</button>';
+            let h = '<div class="card" style="padding:16px 18px">'
+                + '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">'
+                + '<div><div class="section-title" style="margin:0">📈 Strike-wise Open Interest (ATM ± 2)</div>'
+                + '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:3px">Total open interest of each call and put strike near the money, over the last few sessions. Tick the strikes to compare.</div></div>'
+                + '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' + tab('weekly', 'Weekly' + (d && d.weekly ? ' · ' + dS(d.weekly) : '')) + tab('monthly', 'Monthly' + (d && d.monthly ? ' · ' + dS(d.monthly) : ''))
+                + '<span style="width:6px"></span>' + dayb(2) + dayb(4) + dayb(7) + '</div></div>';
+            if (!d || d.empty) {
+                box.innerHTML = h + '<div style="padding:24px;text-align:center;color:var(--text-secondary);font-size:13px">' + ((d && d.message) || '<span class="spinner"></span> Loading…') + '</div></div>';
+                return wire();
+            }
+            const col = colour(d);
+            const ids = new Set(d.series.map(s => s.id));
+            if (!st.sel || ![...st.sel].some(x => ids.has(x))) st.sel = new Set(d.default);
+            const cb = (id, lab, c, on) => '<label style="display:flex;align-items:center;gap:7px;font-size:13px;font-weight:700;cursor:pointer;padding:4px 0"><input type="checkbox" class="oims-c" data-id="' + id + '"' + (on ? ' checked' : '') + ' style="width:16px;height:16px;accent-color:' + c + '"><span style="width:10px;height:10px;border-radius:3px;background:' + c + '"></span>' + lab + '</label>';
+            const all = d.series.every(s => st.sel.has(s.id));
+            h += '<div style="margin-top:12px">' + cb('__all', 'Select all', '#334155', all) + '</div>'
+                + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:0 14px">'
+                + d.series.map(s => cb(s.id, s.strike + ' ' + s.type + (s.strike === d.atm ? ' <span style="font-size:10px;color:var(--text-accent)">ATM</span>' : ''), col[s.id], st.sel.has(s.id))).join('')
+                + cb('__nifty', 'NIFTY', '#334155', st.nifty) + '</div>';
+            h += '<div id="oims-chart" style="position:relative;margin-top:8px"></div>';
+            h += '<div style="font-size:11px;color:var(--text-secondary);margin-top:6px;line-height:1.6">Open interest in shares (L = lakh, Cr = crore). '
+                + (d.points.some(p => p.src === 'close') ? 'Days before our live readings show one point: the closing OI from NSE\'s end-of-day file. ' : '')
+                + 'Live readings from Angel One every ' + d.every_min + ' minutes in market hours. Rising call OI at a strike = call writers defending it as resistance; rising put OI = put writers defending it as support.</div>';
+            box.innerHTML = h + '</div>';
+            wire();
+            drawChart();
+        };
+
+        const drawChart = () => {
+            const d = st.data, el = document.getElementById('oims-chart'); if (!el || !d) return;
+            const col = colour(d), sel = d.series.filter(s => st.sel.has(s.id)), n = d.points.length;
+            const bw = el.clientWidth || 760, narrow = bw < 560;
+            const W = Math.max(300, bw), H = narrow ? 280 : 320, pl = narrow ? 46 : 56, pr = st.nifty ? (narrow ? 46 : 56) : 14, pt = 12, pb = 40;
+            if (!sel.length && !st.nifty) { el.innerHTML = '<div style="padding:30px;text-align:center;color:var(--text-secondary);font-size:13px">Tick at least one strike.</div>'; return; }
+            const vals = sel.flatMap(s => s.values).filter(v => v !== null && v !== undefined);
+            let lo = 0, hi = vals.length ? Math.max(...vals) : 1; hi = hi * 1.08 || 1;
+            const dayList = [...new Set(d.points.map(p => p.d))], nd = dayList.length;
+            const frac = t => { const [hh, mm] = t.split(':').map(Number); return Math.max(0, Math.min(1, (hh * 60 + mm - 555) / 375)); };   // 9:15 → 15:30
+            const pos = d.points.map(p => (dayList.indexOf(p.d) + frac(p.t)) / nd);
+            const x = i => pl + pos[i] * (W - pl - pr);
+            const y = v => pt + (hi - v) / (hi - lo) * (H - pt - pb);
+            const sp = d.spot_series.map(v => v || null), spv = sp.filter(Boolean), smin = Math.min(...spv), smax = Math.max(...spv), sr = (smax - smin) || 1;
+            const ys = v => pt + (1 - (v - smin) / sr) * (H - pt - pb) * 0.9 + (H - pt - pb) * 0.05;
+            let g = '';
+            for (let k = 0; k <= 5; k++) {
+                const v = hi * k / 5, yy = y(v);
+                g += '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + yy.toFixed(1) + '" y2="' + yy.toFixed(1) + '" stroke="rgba(15,23,42,0.07)"/><text x="' + (pl - 6) + '" y="' + (yy + 4).toFixed(1) + '" text-anchor="end" font-size="11" fill="var(--text-secondary)">' + Fa(v) + '</text>';
+            }
+            if (st.nifty) for (let k = 0; k <= 4; k++) { const v = smin + sr * k / 4; g += '<text x="' + (W - pr + 5) + '" y="' + (ys(v) + 4).toFixed(1) + '" font-size="11" fill="var(--text-secondary)">' + Math.round(v) + '</text>'; }
+            // day separators and labels
+            const minGap = narrow ? 56 : 64; let lastX = -1e9;
+            dayList.forEach((day, k) => {
+                const xx = pl + k / nd * (W - pl - pr);
+                g += '<line x1="' + xx.toFixed(1) + '" x2="' + xx.toFixed(1) + '" y1="' + pt + '" y2="' + (H - pb) + '" stroke="rgba(15,23,42,' + (k ? '0.12' : '0.2') + ')"/>';
+                if (xx - lastX >= minGap) {
+                    g += '<text x="' + (xx + 3).toFixed(1) + '" y="' + (H - pb + 15) + '" font-size="11" fill="var(--text-secondary)">9:15 AM</text>'
+                       + '<text x="' + (xx + 3).toFixed(1) + '" y="' + (H - pb + 29) + '" font-size="11" font-weight="700" fill="var(--text-secondary)">' + dS(day) + '</text>';
+                    lastX = xx;
+                }
+            });
+            const path = (arr, f) => { let s = '', pen = false; arr.forEach((v, i) => { if (v === null || v === undefined) { pen = false; return; } s += (pen ? 'L' : 'M') + x(i).toFixed(1) + ',' + f(v).toFixed(1); pen = true; }); return s; };
+            if (st.nifty && spv.length) g += '<path d="' + path(sp, ys) + '" fill="none" stroke="#334155" stroke-width="1.4" stroke-dasharray="3 2" opacity="0.7"/>';
+            sel.forEach(s => {
+                g += '<path d="' + path(s.values, y) + '" fill="none" stroke="' + col[s.id] + '" stroke-width="2.2" stroke-linejoin="round"/>';
+                s.values.forEach((v, i) => { if (v !== null && v !== undefined && d.points[i].src === 'close') g += '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(v).toFixed(1) + '" r="3" fill="' + col[s.id] + '"/>'; });
+            });
+            g += '<g id="oims-hov" style="display:none"><line id="oims-hl" y1="' + pt + '" y2="' + (H - pb) + '" stroke="#334155" stroke-width="1"/>' + sel.map(s => '<circle class="oims-hc" data-id="' + s.id + '" r="4.5" fill="#fff" stroke="' + col[s.id] + '" stroke-width="2"/>').join('') + '</g>';
+            el.innerHTML = '<svg id="oims-svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" style="display:block;max-width:100%;touch-action:pan-y">' + g
+                + '<rect id="oims-hit" x="' + pl + '" y="' + pt + '" width="' + (W - pl - pr) + '" height="' + (H - pt - pb) + '" fill="transparent"/></svg>'
+                + '<div id="oims-tip" style="display:none;position:absolute;top:10px;pointer-events:none;background:var(--bg-card);border:1px solid var(--border-color);border-radius:10px;padding:8px 11px;font-size:12.5px;box-shadow:0 4px 14px rgba(15,23,42,0.12);white-space:nowrap"></div>';
+            const hit = document.getElementById('oims-hit'), tip = document.getElementById('oims-tip'), svg = document.getElementById('oims-svg');
+            const show = (i) => {
+                const xx = x(i), p = d.points[i];
+                document.getElementById('oims-hov').style.display = '';
+                const hl = document.getElementById('oims-hl'); hl.setAttribute('x1', xx); hl.setAttribute('x2', xx);
+                document.querySelectorAll('.oims-hc').forEach(c => { const s = sel.find(z => z.id === c.dataset.id), v = s.values[i]; if (v === null || v === undefined) { c.style.display = 'none'; return; } c.style.display = ''; c.setAttribute('cx', xx); c.setAttribute('cy', y(v)); });
+                tip.innerHTML = '<div style="font-weight:800;margin-bottom:4px">' + dS(p.d) + ', ' + (p.src === 'close' ? 'close' : t12(p.t)) + '</div>'
+                    + sel.map(s => '<div style="display:flex;align-items:center;gap:7px"><span style="width:9px;height:9px;border-radius:50%;background:' + col[s.id] + '"></span>' + s.strike + ' ' + s.type + ' <b style="margin-left:auto;padding-left:10px">' + F(s.values[i]) + '</b></div>').join('')
+                    + (st.nifty && sp[i] ? '<div style="color:var(--text-secondary);margin-top:3px">Nifty ' + Math.round(sp[i]).toLocaleString('en-IN') + '</div>' : '');
+                tip.style.display = '';
+                const scale = svg.getBoundingClientRect().width / W, px = xx * scale, tw = tip.offsetWidth;
+                tip.style.left = Math.max(0, Math.min(el.clientWidth - tw, px + (px > el.clientWidth / 2 ? -tw - 12 : 12))) + 'px';
+            };
+            const move = (ev) => {
+                const r = svg.getBoundingClientRect(), vx = ((ev.touches ? ev.touches[0].clientX : ev.clientX) - r.left) / r.width * W;
+                let best = 0, bd = 1e9;
+                for (let i = 0; i < n; i++) { const dd = Math.abs(x(i) - vx); if (dd < bd) { bd = dd; best = i; } }
+                show(best);
+            };
+            hit.addEventListener('mousemove', move); hit.addEventListener('touchstart', move, { passive: true }); hit.addEventListener('touchmove', move, { passive: true });
+            hit.addEventListener('mouseleave', () => { document.getElementById('oims-hov').style.display = 'none'; tip.style.display = 'none'; });
+        };
+
+        const wire = () => {
+            box.querySelectorAll('.oims-t').forEach(b => b.addEventListener('click', () => { if (st.which !== b.dataset.k) { st.which = b.dataset.k; st.sel = null; load(true); } }));
+            box.querySelectorAll('.oims-d').forEach(b => b.addEventListener('click', () => { st.days = +b.dataset.k; load(true); }));
+            box.querySelectorAll('.oims-c').forEach(c => c.addEventListener('change', () => {
+                const id = c.dataset.id;
+                if (id === '__nifty') st.nifty = c.checked;
+                else if (id === '__all') st.sel = new Set(c.checked ? st.data.series.map(s => s.id) : []);
+                else { if (c.checked) st.sel.add(id); else st.sel.delete(id); }
+                paint();
+            }));
+        };
+        const load = async (busy) => {
+            if (busy) { st.data = null; paint(); }
+            try { st.data = await api.fetchOiStrikes(st.which, st.days); }
+            catch (e) { st.data = { empty: true, message: 'Could not load: ' + e.message }; }
+            paint();
+        };
+        load(!st.data);
+        clearInterval(this._oimsTimer);
+        this._oimsTimer = setInterval(() => { if (!document.getElementById('oims-box')) return clearInterval(this._oimsTimer); if (!document.hidden) load(false); }, 3 * 60 * 1000);
     },
 
     // ── Option writers: calls vs puts written today, ATM ± 2 (Nifty page) ──

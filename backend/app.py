@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v92"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v93"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -3154,6 +3154,25 @@ def api_oi_writers():
         import traceback
         print(traceback.format_exc())
         return jsonify({"empty": True, "message": "Could not build the option-writers view: " + str(e)[:120]}), 200
+
+
+@app.route("/api/nifty/oi-strikes")
+def api_oi_strikes():
+    """Open interest of each CE/PE strike near the money (ATM ± 2) over the last few sessions."""
+    import oi_writers
+    oi_writers.ensure_started()
+    which = request.args.get("expiry", "weekly")
+    which = which if which in ("weekly", "monthly") else "weekly"
+    try:
+        days = max(1, min(7, int(request.args.get("days", 4))))
+    except ValueError:
+        days = 4
+    try:
+        return jsonify(oi_writers.multi_view("NIFTY", which, days=days))
+    except Exception as e:
+        import traceback
+        print(traceback.format_exc())
+        return jsonify({"empty": True, "message": "Could not build the strike-wise OI view: " + str(e)[:120]}), 200
 
 
 @app.route("/api/nifty")

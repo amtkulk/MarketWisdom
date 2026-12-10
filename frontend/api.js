@@ -315,6 +315,14 @@ const api = {
         return data;
     },
 
+    async fetchOiStrikes(expiry, days) {
+        const res = await fetch(`${API_BASE_URL}/nifty/oi-strikes?expiry=${encodeURIComponent(expiry || 'weekly')}&days=${days || 4}`, { cache: 'no-store' });
+        let data;
+        try { data = await res.json(); } catch(e) { throw new Error(`Server error (Status: ${res.status}).`); }
+        if (!res.ok) throw new Error(data.message || data.error || 'Failed to load open interest');
+        return data;
+    },
+
     async fetchOiWriters(expiry) {
         const res = await fetch(`${API_BASE_URL}/nifty/oi-writers?expiry=${encodeURIComponent(expiry || 'weekly')}`, { cache: 'no-store' });
         let data;

@@ -265,7 +265,16 @@ def reading(c, p):
 
 def _loop():
     time.sleep(30)
+    warmed = None
     while True:
+        try:
+            today = now_ist().date().isoformat()
+            if warmed != today:                     # fetch the last few days' closing OI ahead of the first visitor
+                warmed = today
+                for w in ("weekly", "monthly"):
+                    multi_view("NIFTY", w)
+        except Exception as e:
+            print(f"[OI writers] warm-up: {e}")
         try:
             if market_open():
                 import angel
@@ -285,3 +294,105 @@ def ensure_started():
         return
     _st["started"] = True
     threading.Thread(target=_loop, daemon=True, name="oi-writers").start()
+
+
+# ── strike-wise OI over several sessions (multi-strike chart) ─────────────
+
+def _sessions(n, count):
+    """The last `count` trading days up to today (today only once the market has opened)."""
+    out, d = [], n.date()
+    if not (_trading(d) and n.time() >= OPEN):
+        d -= dt.timedelta(days=1)
+    for _ in range(20):
+        if len(out) >= count:
+            break
+        if _trading(d):
+            out.append(d)
+        d -= dt.timedelta(days=1)
+    return sorted(out)
+
+
+def _expiries(sym, which, n):
+    try:
+        wk, mo = pick(sym, n.date())
+        if wk:
+            return wk, mo
+    except Exception:
+        pass
+    for back in range(0, 8):
+        doc = _load(sym, (n.date() - dt.timedelta(days=back)).isoformat())
+        if doc and doc.get("weekly"):
+            return doc["weekly"], doc["monthly"]
+    try:
+        import fo_bhav
+        data = fo_bhav.latest() or {}
+        return fo_bhav.pick_expiries(list(((data.get("strikes") or {}).get(sym) or {})), n.date())
+    except Exception:
+        return None, None
+
+
+def multi_view(sym="NIFTY", which="weekly", days=4, width=2):
+    """Open interest of each CE / PE strike near the money over the last few sessions.
+    Days we were reading live: a point every 3 minutes. Older days: the closing OI from NSE's file."""
+    import fo_bhav
+    n = now_ist()
+    step = SYMBOLS.get(sym, 50)
+    wk, mo = _expiries(sym, which, n)
+    exp = mo if which == "monthly" else wk
+    if not exp:
+        return {"empty": True, "message": "Expiry dates not available yet."}
+    pts, spot, cells = [], [], []
+    have_live = False
+    for d in _sessions(n, days):
+        iso = d.isoformat()
+        doc = _load(sym, iso)
+        snaps = [s for s in (doc or {}).get("snaps") or [] if exp in s["oi"]]
+        if snaps:
+            have_live = True
+            for s in snaps:
+                pts.append({"d": iso, "t": s["t"], "src": "live"})
+                spot.append(s["spot"])
+                cells.append({k: (v[0], v[1]) for k, v in s["oi"][exp].items()})
+            continue
+        if iso == n.date().isoformat():
+            continue                                    # today, before our first reading
+        b = fo_bhav.for_date(d)
+        rows = ((b or {}).get("strikes") or {}).get(sym, {}).get(exp) or {}
+        if rows:
+            pts.append({"d": iso, "t": "15:30", "src": "close"})
+            spot.append(((b or {}).get("spot") or {}).get(sym))
+            cells.append({str(int(float(k))): ("eod", v[0], v[1]) for k, v in rows.items()})
+    if not pts:
+        return {"empty": True, "message": "No open-interest history for this expiry yet."}
+    # NSE's file and Angel normally agree on units; if not, scale the file's figures
+    scale = 1.0
+    if have_live:
+        live = next(c for c, p in zip(cells, pts) if p["src"] == "live")
+        eod = next(({k: (v[1], v[2]) for k, v in c.items()} for c, p in reversed(list(zip(cells, pts))) if p["src"] == "close"), None)
+        if eod:
+            scale = _scale({k: [v[0], v[1]] for k, v in live.items()}, eod)
+    last_spot = next((x for x in reversed(spot) if x), None)
+    if not last_spot:
+        return {"empty": True, "message": "No Nifty price yet."}
+    centre = atm(last_spot, step)
+    strikes = [centre + i * step for i in range(-width, width + 1)]
+    series = []
+    for typ, i in (("CE", 0), ("PE", 1)):
+        for k in strikes:
+            vals = []
+            for c in cells:
+                v = c.get(str(k))
+                if v is None:
+                    vals.append(None)
+                elif v[0] == "eod":
+                    x = v[1 + i]
+                    vals.append(round(x * scale) if x is not None else None)
+                else:
+                    vals.append(v[i])
+            if any(v is not None for v in vals):
+                series.append({"id": "%d%s" % (k, typ), "strike": k, "type": typ, "values": vals})
+    last = lambda s: next((v for v in reversed(s["values"]) if v is not None), 0)
+    top = [max((s for s in series if s["type"] == t), key=last, default=None) for t in ("CE", "PE")]
+    return {"sym": sym, "expiry": exp, "which": which, "weekly": wk, "monthly": mo, "same_contract": wk == mo,
+            "atm": centre, "spot": last_spot, "points": pts, "spot_series": spot, "series": series,
+            "default": [s["id"] for s in top if s], "market_open": market_open(n), "every_min": EVERY // 60}
