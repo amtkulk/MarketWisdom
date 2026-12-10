@@ -96,7 +96,15 @@ const Paper = {
     // ── page ──
     render(container, startTab) {
         this.stop();
+        let pf = null;
+        try { pf = JSON.parse(localStorage.getItem('mw_paper_prefill') || 'null'); localStorage.removeItem('mw_paper_prefill'); } catch (e) { pf = null; }
+        if (pf && (Date.now() - (pf.at || 0) > 10 * 60 * 1000 || pf.seg !== 'FO' || !Array.isArray(pf.legs))) pf = null;
+        if (pf && !startTab) startTab = 'FO';
         if (startTab && startTab !== this.tab) this.switchTab(startTab);
+        if (pf) {                                 // a strategy sent from the Options Strategy Radar
+            this.und = pf.und; this.expiry = pf.expiry; this.basket = pf.legs.slice(0, 8); this.preview = null; this.strategyName = pf.strategy || null;
+            this._prefillMsg = 'Loaded "' + (pf.strategy || 'strategy') + '" from the Options Strategy Radar into your basket. Check the legs and lots, then place it.';
+        }
         container.innerHTML = `
             <div id="pt-root">
             <div style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:flex-end;gap:10px;flex-wrap:wrap">
@@ -177,6 +185,10 @@ const Paper = {
         if (this.tab === 'ADMIN') return this.showAdmin(b);
         b.innerHTML = '<div id="pt-summary"></div>' + (this.tab === 'EQ' ? this.eqPadHtml() : this.foPadHtml()) + '<div id="pt-pos"></div><div id="pt-pend"></div><div id="pt-orders"></div>' + this.rateCard(this.tab);
         if (this.tab === 'EQ') this.wireEq(); else this.wireFo();
+        if (this._prefillMsg && this.tab === 'FO') {
+            const m = this._prefillMsg; this._prefillMsg = null;
+            setTimeout(() => { this.toast(m); this.paintBasket(); this.runPreview(); }, 300);
+        }
         this.loadAccount();
         this.every(this.tab === 'EQ' ? 6000 : 8000, () => this.loadAccount(true));
     },

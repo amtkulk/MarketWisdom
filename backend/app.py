@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v93"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v94"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -389,7 +389,7 @@ def _require_admin():
 # The scanner pages are switched off for everyone except admins (the site shows them greyed
 # out as "coming soon"). Wyckoff stays open. To open a scanner again, remove its prefix here
 # and its page from ADMIN_ONLY_ROUTES in frontend/app.js.
-SCANNER_ADMIN_ONLY = ("/api/screener/", "/api/daytrader/", "/api/chartink", "/api/multibagger/", "/api/hidden_gems/")
+SCANNER_ADMIN_ONLY = ("/api/screener/", "/api/daytrader/", "/api/chartink", "/api/multibagger/", "/api/hidden_gems/", "/api/radar/")
 SCANNER_OPEN_MARKETS = {"india_wyckoff"}
 
 
@@ -3154,6 +3154,38 @@ def api_oi_writers():
         import traceback
         print(traceback.format_exc())
         return jsonify({"empty": True, "message": "Could not build the option-writers view: " + str(e)[:120]}), 200
+
+
+@app.route("/api/radar/analyze")
+def api_radar_analyze():
+    """Options Strategy Radar: market view + ranked strategies for one F&O underlying."""
+    import options_radar
+    sym = (request.args.get("symbol") or "NIFTY").upper().strip()
+    exp = (request.args.get("expiry") or "").strip() or None
+    try:
+        return jsonify(options_radar.get(sym, exp, force=request.args.get("force") == "1"))
+    except options_radar.RadarError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        import traceback
+        print(traceback.format_exc())
+        return jsonify({"error": "Could not analyse %s: %s" % (sym, str(e)[:140])}), 500
+
+
+@app.route("/api/radar/screener")
+def api_radar_screener():
+    """Options Strategy Radar across indices and liquid F&O stocks (refreshed in the background)."""
+    import options_radar
+    return jsonify(options_radar.screener(refresh=request.args.get("refresh") == "1"))
+
+
+@app.route("/api/radar/symbols")
+def api_radar_symbols():
+    import angel
+    try:
+        return jsonify({"symbols": angel.underlyings()})
+    except Exception as e:
+        return jsonify({"symbols": ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"], "error": str(e)[:100]})
 
 
 @app.route("/api/nifty/oi-strikes")

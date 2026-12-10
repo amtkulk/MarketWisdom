@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v93',
+    VERSION: 'v94',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -14,7 +14,7 @@ const app = {
     PUBLIC_ROUTES: new Set(['home', 'global', 'heatmap', 'autosales', 'ipo', 'war-news', 'about', 'contact', 'disclaimer']),
     // Scanners: switched off for everyone except admins for now (shown greyed out with a lock).
     // To open one to everyone again, remove it from this list (and from SCANNER_ADMIN_ONLY on the server).
-    ADMIN_ONLY_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink']),
+    ADMIN_ONLY_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'radar']),
 
     _isAdmin() {
         try { const u = typeof Auth !== 'undefined' && Auth.user && Auth.user(); return !!(u && u.is_admin); } catch (e) { return false; }
@@ -296,7 +296,7 @@ const app = {
         }
         const label = ({
             global: 'Global Market', 'war-news': 'War News', telegram: 'Telegram Feed',
-            screener: 'Stock Screener', master: 'Master Screener', smallmid: 'Small/Mid Master', microcap: 'Micro Cap Scanner', gems: 'Hidden Gems', wyckoff: 'Wyckoff Momentum', multibagger: 'Multibagger Early Signal', orders: 'Corporate Actions', corp: 'Corporate Actions', 'admin-users': 'User Consents', 'admin-usage': 'Site Usage', results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales Tracker', ipo: 'IPO & GMP', stock: 'Stock Research',
+            screener: 'Stock Screener', master: 'Master Screener', smallmid: 'Small/Mid Master', microcap: 'Micro Cap Scanner', gems: 'Hidden Gems', wyckoff: 'Wyckoff Momentum', multibagger: 'Multibagger Early Signal', orders: 'Corporate Actions', corp: 'Corporate Actions', 'admin-users': 'User Consents', 'admin-usage': 'Site Usage', results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales Tracker', ipo: 'IPO & GMP', radar: 'Options Strategy Radar', stock: 'Stock Research',
             overview: 'Stock Overview', reits: 'REITs & InvITs', action: 'Stock Action', heatmap: 'Indices Heatmap', chartink: 'Chartink Comparator', paper: 'Paper Trading', 'paper-admin': 'Paper Trading Requests',
             nifty: 'Nifty Analysis', watchlist: 'Watchlist',
         })[attemptedRoute] || 'this page';
@@ -392,6 +392,9 @@ const app = {
                 break;
             case 'paper':                        // separate page, code in paper.js
                 Paper.render(container);
+                break;
+            case 'radar':                        // separate page, code in radar.js
+                Radar.render(container);
                 break;
             case 'paper-admin':
                 Paper.render(container, 'ADMIN');
@@ -1675,7 +1678,7 @@ const app = {
         const PAGE_NAMES = { home: 'Home', global: 'Global Market', nifty: 'Nifty Analysis', heatmap: 'Heatmap', reits: 'REITs/InvITs',
             'war-news': 'War News', telegram: 'Telegram Feed', screener: 'Stock Screener', master: 'Master Screener', smallmid: 'Small/Mid Master',
             microcap: 'Micro Cap', gems: 'Hidden Gems', multibagger: 'Multibagger Signal', corp: 'Corporate Actions', orders: 'Corporate Actions',
-            results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales', ipo: 'IPO & GMP', paper: 'Paper Trading', 'paper-admin': 'Paper Requests', daytrader: 'Day Trader Scanner', wyckoff: 'Wyckoff', overview: 'Stock Overview', chartink: 'Chartink Comparator', watchlist: 'Watchlist',
+            results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales', ipo: 'IPO & GMP', radar: 'Options Strategy Radar', paper: 'Paper Trading', 'paper-admin': 'Paper Requests', daytrader: 'Day Trader Scanner', wyckoff: 'Wyckoff', overview: 'Stock Overview', chartink: 'Chartink Comparator', watchlist: 'Watchlist',
             'admin-users': 'User Consents', 'admin-usage': 'Site Usage', about: 'About', contact: 'Contact', disclaimer: 'Disclaimer' };
         const pageName = (p) => PAGE_NAMES[p] || (p.startsWith('gate-') ? 'Sign-in prompt · ' + (PAGE_NAMES[p.slice(5)] || p.slice(5)) : p);
 
