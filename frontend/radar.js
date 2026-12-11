@@ -86,6 +86,9 @@ const Radar = {
         const upd = document.getElementById('rd-upd'); if (upd) upd.textContent = 'Updated ' + d.updated + ' · refreshes every 90 s';
         out.innerHTML = this.readHtml(d) + this.strategiesHtml(d) + this.chainHtml(d);
         out.querySelectorAll('.rd-paper').forEach(b => b.addEventListener('click', () => this.toPaper(b.dataset.k)));
+        out.querySelectorAll('.rd-oir').forEach(b => b.addEventListener('click', () => { this.oiRange = +b.dataset.k; this.paint(); }));
+        out.querySelectorAll('.rd-oiv').forEach(b => b.addEventListener('click', () => { this.oiView = b.dataset.k; this.paint(); }));
+        this.drawOi();
         const av = document.getElementById('rd-av'); if (av) av.addEventListener('toggle', () => { this.showAvoid = av.open; });
     },
     readHtml(d) {
@@ -165,20 +168,113 @@ const Radar = {
     },
     chainHtml(d) {
         if (!d.chain || !d.chain.length) return '';
+        this.oiRange = this.oiRange || (window.innerWidth < 700 ? 10 : 25);
+        this.oiView = this.oiView || 'chart';
+        const chip = (k, lab, cur, cls) => '<button class="' + cls + '" data-k="' + k + '" style="padding:4px 10px;border-radius:14px;font-size:12px;cursor:pointer;border:1px solid ' + (String(cur) === String(k) ? 'var(--text-accent);color:var(--text-accent);font-weight:800' : 'var(--border-color);color:var(--text-secondary)') + ';background:var(--bg-card)">' + lab + '</button>';
+        return '<div class="card" style="margin-top:14px;padding:14px 16px">'
+            + '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">'
+            + '<div class="section-title" style="margin:0">📊 Open interest by strike · ' + this.e(d.symbol) + ' ' + this.dS(d.expiry) + '</div>'
+            + '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' + chip(10, '±10', this.oiRange, 'rd-oir') + chip(25, '±25', this.oiRange, 'rd-oir') + chip(999, 'All', this.oiRange, 'rd-oir')
+            + '<span style="width:8px"></span>' + chip('chart', '📊 Chart', this.oiView, 'rd-oiv') + chip('table', '📋 Table', this.oiView, 'rd-oiv') + '</div></div>'
+            + '<div id="rd-oic" style="position:relative;margin-top:10px"></div>'
+            + '<div style="font-size:11px;color:var(--text-secondary);margin-top:6px;line-height:1.6">Open interest in <b>lots</b> (1 lot = ' + this.n(d.lot, 0) + '). Change in OI is versus yesterday\'s close' + (d.is_index ? '' : ' (available for index options only)') + '. PCR = put OI ÷ call OI at that strike. The biggest call OI above the price acts as resistance, the biggest put OI below it as support. Hover (or tap) a strike for details.</div></div>';
+    },
+    drawOi() {
+        const d = this.data, el = document.getElementById('rd-oic'); if (!el || !d || !d.chain) return;
+        const i0 = d.chain.findIndex(r => r.strike === d.atm), R = this.oiRange;
+        const rows = d.chain.filter((r, i) => Math.abs(i - i0) <= R);
+        if (this.oiView === 'table') { el.innerHTML = this.tableHtml(d, rows); return; }
+        const CE = '#16a34a', PE = '#dc2626', PCR = '#7f1d1d';
+        const W = Math.max(320, el.clientWidth), narrow = W < 640, n = rows.length;
+        const pl = narrow ? 40 : 52, pr = narrow ? 30 : 40, H1 = narrow ? 230 : 300, H2 = narrow ? 100 : 130, gap = 34, pt = 22;
+        const H = pt + H1 + gap + H2 + 24, bw = (W - pl - pr) / n, bar = Math.max(1, Math.min(14, bw * 0.38));
+        const cx = i => pl + bw * (i + 0.5);
+        const maxOi = Math.max(1, ...rows.flatMap(r => [r.ce.lots || 0, r.pe.lots || 0])) * 1.1;
+        const y1 = v => pt + H1 - v / maxOi * H1;
+        const pcrs = rows.map(r => r.pcr).filter(v => v !== null), pmax = Math.max(2, Math.min(8, Math.max(...pcrs, 0)));
+        const yp = v => pt + H1 - Math.min(v, pmax) / pmax * H1;
+        const hasChg = rows.some(r => r.ce.chg_lots !== null || r.pe.chg_lots !== null);
+        const mc = Math.max(1, ...rows.flatMap(r => [Math.abs(r.ce.chg_lots || 0), Math.abs(r.pe.chg_lots || 0)])) * 1.1;
+        const b0 = pt + H1 + gap, ymid = b0 + H2 / 2, y2 = v => ymid - v / mc * (H2 / 2);
+        const K = v => Math.abs(v) >= 1e5 ? (v / 1e5).toFixed(1) + 'L' : Math.abs(v) >= 1000 ? (v / 1000).toFixed(v >= 1e4 ? 0 : 1) + 'K' : Math.round(v);
+        let g = '';
+        for (let k = 0; k <= 4; k++) {
+            const v = maxOi * k / 4, yy = y1(v);
+            g += '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + yy.toFixed(1) + '" y2="' + yy.toFixed(1) + '" stroke="rgba(15,23,42,0.07)"/><text x="' + (pl - 5) + '" y="' + (yy + 4).toFixed(1) + '" text-anchor="end" font-size="10.5" fill="var(--text-secondary)">' + K(v) + '</text>'
+               + '<text x="' + (W - pr + 5) + '" y="' + (yp(pmax * k / 4) + 4).toFixed(1) + '" font-size="10.5" fill="' + PCR + '">' + (pmax * k / 4).toFixed(1) + '</text>';
+        }
+        g += '<text x="' + (W - pr + 5) + '" y="' + (pt - 8) + '" font-size="10" fill="' + PCR + '" font-weight="700">PCR</text><text x="' + pl + '" y="' + (pt - 8) + '" font-size="10" fill="var(--text-secondary)" font-weight="700">OI (lots)</text>';
+        // highlight walls
+        const iRes = rows.findIndex(r => r.strike === d.resistance), iSup = rows.findIndex(r => r.strike === d.support);
+        rows.forEach((r, i) => {
+            const x = cx(i);
+            if (r.ce.lots) g += '<rect x="' + (x - bar - 0.5).toFixed(1) + '" y="' + y1(r.ce.lots).toFixed(1) + '" width="' + bar.toFixed(1) + '" height="' + (pt + H1 - y1(r.ce.lots)).toFixed(1) + '" fill="' + CE + '"' + (i === iRes ? ' stroke="#064e3b" stroke-width="1.5"' : '') + '/>';
+            if (r.pe.lots) g += '<rect x="' + (x + 0.5).toFixed(1) + '" y="' + y1(r.pe.lots).toFixed(1) + '" width="' + bar.toFixed(1) + '" height="' + (pt + H1 - y1(r.pe.lots)).toFixed(1) + '" fill="' + PE + '"' + (i === iSup ? ' stroke="#7f1d1d" stroke-width="1.5"' : '') + '/>';
+        });
+        const pp = rows.map((r, i) => r.pcr === null ? null : [cx(i), yp(r.pcr)]).filter(Boolean);
+        if (pp.length > 1) g += '<path d="' + pp.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join('') + '" fill="none" stroke="' + PCR + '" stroke-width="1.6"/>' + pp.map(p => '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="1.8" fill="' + PCR + '"/>').join('');
+        // change in OI pane
+        g += '<text x="' + pl + '" y="' + (b0 - 8) + '" font-size="10" fill="var(--text-secondary)" font-weight="700">Change in OI today (lots)</text>';
+        g += '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + ymid + '" y2="' + ymid + '" stroke="rgba(15,23,42,0.3)"/>'
+           + '<text x="' + (pl - 5) + '" y="' + (y2(mc / 1.1) + 4).toFixed(1) + '" text-anchor="end" font-size="10.5" fill="var(--text-secondary)">+' + K(mc / 1.1) + '</text>'
+           + '<text x="' + (pl - 5) + '" y="' + (y2(-mc / 1.1) + 4).toFixed(1) + '" text-anchor="end" font-size="10.5" fill="var(--text-secondary)">−' + K(mc / 1.1) + '</text>';
+        if (!hasChg) g += '<text x="' + ((pl + W - pr) / 2) + '" y="' + (ymid - 8) + '" text-anchor="middle" font-size="12" fill="var(--text-secondary)">' + (d.is_index ? 'No change yet today (updates once trading starts)' : 'Change in OI is shown for index options only') + '</text>';
+        else rows.forEach((r, i) => {
+            const x = cx(i);
+            [[r.ce.chg_lots, CE, x - bar - 0.5], [r.pe.chg_lots, PE, x + 0.5]].forEach(([v, c, bx]) => {
+                if (!v) return;
+                const ya = y2(v), yb = ymid;
+                g += '<rect x="' + bx.toFixed(1) + '" y="' + Math.min(ya, yb).toFixed(1) + '" width="' + bar.toFixed(1) + '" height="' + Math.max(1, Math.abs(ya - yb)).toFixed(1) + '" fill="' + c + '" opacity="0.75"/>';
+            });
+        });
+        // ATM line and x labels
+        const ia = rows.findIndex(r => r.strike === d.atm);
+        if (ia >= 0) g += '<line x1="' + cx(ia).toFixed(1) + '" x2="' + cx(ia).toFixed(1) + '" y1="' + (pt - 4) + '" y2="' + (b0 + H2) + '" stroke="#334155" stroke-dasharray="4 3"/><text x="' + cx(ia).toFixed(1) + '" y="' + (pt - 8) + '" text-anchor="middle" font-size="10.5" font-weight="800" fill="var(--text-primary)">ATM ' + this.n(d.atm, 0) + '</text>';
+        const every = Math.max(1, Math.ceil(52 / bw));
+        rows.forEach((r, i) => { if ((i - Math.max(0, ia)) % every === 0) g += '<text x="' + cx(i).toFixed(1) + '" y="' + (b0 + H2 + 16) + '" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">' + this.n(r.strike, 0) + '</text>'; });
+        g += '<rect id="rd-oihl" x="0" y="' + pt + '" width="' + bw.toFixed(1) + '" height="' + (b0 + H2 - pt) + '" fill="rgba(79,70,229,0.08)" style="display:none"/>';
+        g += '<rect id="rd-oihit" x="' + pl + '" y="' + pt + '" width="' + (W - pl - pr) + '" height="' + (b0 + H2 - pt) + '" fill="transparent"/>';
+        el.innerHTML = '<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;margin-bottom:4px"><span><span style="display:inline-block;width:10px;height:10px;background:' + CE + ';border-radius:2px"></span> Call OI</span><span><span style="display:inline-block;width:10px;height:10px;background:' + PE + ';border-radius:2px"></span> Put OI</span><span><span style="display:inline-block;width:16px;height:2px;background:' + PCR + ';vertical-align:middle"></span> PCR (right scale)</span><span style="color:var(--text-secondary)">outlined bars = the walls</span></div>'
+            + '<svg id="rd-oisvg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" style="display:block;max-width:100%;touch-action:pan-y">' + g + '</svg>'
+            + '<div id="rd-oitip" style="display:none;position:absolute;top:40px;pointer-events:none;background:var(--bg-card);border:1px solid var(--border-color);border-radius:10px;padding:8px 11px;font-size:12px;box-shadow:0 4px 14px rgba(15,23,42,0.14);white-space:nowrap;z-index:2"></div>';
+        const svg = document.getElementById('rd-oisvg'), hit = document.getElementById('rd-oihit'), tip = document.getElementById('rd-oitip'), hl = document.getElementById('rd-oihl');
+        const L = d.lot;
+        const f2 = v => v === null || v === undefined ? '—' : this.n(v);
+        const sg = v => v === null || v === undefined ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + this.n(Math.abs(v), 0);
+        const show = (i) => {
+            const r = rows[i]; hl.style.display = ''; hl.setAttribute('x', (pl + bw * i).toFixed(1));
+            const row = (lab, a, b) => '<tr><td style="color:var(--text-secondary);padding:1px 10px 1px 0">' + lab + '</td><td style="text-align:right;color:' + CE + ';font-weight:700;padding:1px 8px">' + a + '</td><td style="text-align:right;color:' + PE + ';font-weight:700;padding:1px 0 1px 8px">' + b + '</td></tr>';
+            const pc = (p) => p === null || p === undefined ? '' : ' <span style="font-weight:500;color:' + (p >= 0 ? 'var(--green)' : 'var(--red)') + '">(' + (p > 0 ? '+' : '') + p + '%)</span>';
+            tip.innerHTML = '<div style="font-weight:800;font-size:13px;margin-bottom:4px">' + this.n(r.strike) + (r.strike === d.atm ? ' · ATM' : '') + ' <span style="font-weight:500;color:var(--text-secondary)">· PCR ' + (r.pcr === null ? '—' : r.pcr) + '</span></div>'
+                + '<table style="border-collapse:collapse"><tr><td></td><td style="text-align:right;color:' + CE + ';font-size:11px;padding:0 8px">Call</td><td style="text-align:right;color:' + PE + ';font-size:11px;padding-left:8px">Put</td></tr>'
+                + row('OI (lots)', this.n(r.ce.lots, 0), this.n(r.pe.lots, 0)) + row('OI change', sg(r.ce.chg_lots), sg(r.pe.chg_lots))
+                + row('Price', f2(r.ce.ltp) + pc(r.ce.pct), f2(r.pe.ltp) + pc(r.pe.pct)) + row('IV', (r.ce.iv || '—') + '%', (r.pe.iv || '—') + '%')
+                + row('Delta', r.ce.delta.toFixed(2), r.pe.delta.toFixed(2)) + row('Theta / lot / day', this.rs(r.ce.theta * L), this.rs(r.pe.theta * L))
+                + row('Vega / lot', this.rs(r.ce.vega * L), this.rs(r.pe.vega * L))
+                + (r.ce.label || r.pe.label ? row('Buildup', r.ce.label || '—', r.pe.label || '—') : '') + '</table>';
+            tip.style.display = '';
+            const sc = svg.getBoundingClientRect().width / W, px = cx(i) * sc, tw = tip.offsetWidth;
+            tip.style.left = Math.max(0, Math.min(el.clientWidth - tw, px + (px > el.clientWidth / 2 ? -tw - 14 : 14))) + 'px';
+        };
+        const move = ev => { const rc = svg.getBoundingClientRect(), vx = ((ev.touches ? ev.touches[0].clientX : ev.clientX) - rc.left) / rc.width * W; show(Math.max(0, Math.min(n - 1, Math.floor((vx - pl) / bw)))); };
+        hit.addEventListener('mousemove', move); hit.addEventListener('touchstart', move, { passive: true }); hit.addEventListener('touchmove', move, { passive: true });
+        hit.addEventListener('mouseleave', () => { tip.style.display = 'none'; hl.style.display = 'none'; });
+    },
+    tableHtml(d, rows) {
         const td = 'padding:5px 7px;border-bottom:1px solid rgba(15,23,42,0.06);text-align:right;font-variant-numeric:tabular-nums';
         const lab = l => !l ? '' : '<span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:8px;' + ({ 'Long buildup': 'background:rgba(22,163,74,0.1);color:var(--green)', 'Short buildup': 'background:rgba(220,38,38,0.08);color:var(--red)', 'Short covering': 'background:rgba(22,163,74,0.06);color:var(--green)', 'Long unwinding': 'background:rgba(220,38,38,0.05);color:var(--red)' }[l] || '') + '">' + l + '</span>';
-        const mx = Math.max(1, ...d.chain.flatMap(r => [r.ce.oi, r.pe.oi]));
+        const mx = Math.max(1, ...rows.flatMap(r => [r.ce.oi, r.pe.oi]));
         const bar = (v, col, side) => '<span style="display:inline-block;height:6px;border-radius:3px;background:' + col + ';opacity:.75;width:' + Math.round(v / mx * 50) + 'px;vertical-align:middle;margin-' + side + ':6px"></span>';
-        let h = '<details class="card" style="margin-top:14px;padding:12px 14px"><summary style="cursor:pointer;font-weight:800;font-size:13.5px">📋 Option chain near the money (OI, IV, buildup)</summary><div style="overflow-x:auto;margin-top:8px"><table style="width:100%;border-collapse:collapse;font-size:12px;min-width:640px"><thead><tr style="color:var(--text-secondary);font-size:10.5px">'
+        let h = '<div style="overflow-x:auto;margin-top:8px"><table style="width:100%;border-collapse:collapse;font-size:12px;min-width:640px"><thead><tr style="color:var(--text-secondary);font-size:10.5px">'
             + '<th style="' + td + '">Call buildup</th><th style="' + td + '">IV</th><th style="' + td + '">LTP</th><th style="' + td + '">Call OI</th><th style="' + td + ';text-align:center">Strike</th><th style="' + td + ';text-align:left">Put OI</th><th style="' + td + ';text-align:left">LTP</th><th style="' + td + ';text-align:left">IV</th><th style="' + td + ';text-align:left">Put buildup</th></tr></thead><tbody>';
-        d.chain.forEach(r => {
+        rows.forEach(r => {
             const a = r.strike === d.atm ? ';background:rgba(79,70,229,0.06);font-weight:800' : '';
             const wall = r.strike === d.resistance ? ' 🧱' : r.strike === d.support ? ' 🧱' : '';
             h += '<tr><td style="' + td + a + '">' + lab(r.ce.label) + '</td><td style="' + td + a + '">' + (r.ce.iv || '—') + '</td><td style="' + td + a + '">' + this.n(r.ce.ltp) + '</td><td style="' + td + a + '">' + bar(r.ce.oi, 'var(--red)', 'right') + (r.ce.oi / 1e5).toFixed(1) + 'L</td>'
                + '<td style="' + td + a + ';text-align:center">' + this.n(r.strike) + wall + '</td>'
                + '<td style="' + td + a + ';text-align:left">' + (r.pe.oi / 1e5).toFixed(1) + 'L' + bar(r.pe.oi, 'var(--green)', 'left') + '</td><td style="' + td + a + ';text-align:left">' + this.n(r.pe.ltp) + '</td><td style="' + td + a + ';text-align:left">' + (r.pe.iv || '—') + '</td><td style="' + td + a + ';text-align:left">' + lab(r.pe.label) + '</td></tr>';
         });
-        return h + '</tbody></table></div><div style="font-size:11px;color:var(--text-secondary);margin-top:6px">🧱 = the biggest call / put open interest (the "walls"). Buildup labels compare today\'s OI with yesterday\'s close (indices) and the option\'s price change: OI up + price up = long buildup, OI up + price down = short buildup (writing).</div></details>';
+        return h + '</tbody></table></div><div style="font-size:11px;color:var(--text-secondary);margin-top:6px">🧱 = the biggest call / put open interest (the "walls"). Buildup labels compare today\'s OI with yesterday\'s close (indices) and the option\'s price change: OI up + price up = long buildup, OI up + price down = short buildup (writing).</div>';
     },
     toPaper(key) {
         const d = this.data, s = d && d.strategies.find(x => x.key === key); if (!s) return;

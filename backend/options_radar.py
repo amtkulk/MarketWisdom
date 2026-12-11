@@ -241,7 +241,7 @@ def analyze(sym, expiry=None, lite=False):
     T = _years_to(near, n)
     dte = (dt.date.fromisoformat(near) - n.date()).days
     is_index = sym in INDEX_YF
-    spot, sq, grid = load_chain(sym, near, 12 if lite else (26 if is_index else 18))
+    spot, sq, grid = load_chain(sym, near, 12 if lite else (40 if is_index else 25))
     strikes = sorted(k for k in grid if grid[k].get("CE") and grid[k].get("PE"))
     if len(strikes) < 5:
         raise RadarError("Too few strikes with prices for %s." % sym)
@@ -383,7 +383,7 @@ def analyze(sym, expiry=None, lite=False):
            "writing_today": {"ce": w_ce, "pe": w_pe} if w_ce is not None else None,
            "strategies": strats, "updated": n.strftime("%d %b %Y, %I:%M %p")}
     if not lite:
-        out["chain"] = _chain_view(grid, strikes, spot, prev)
+        out["chain"] = _chain_view(grid, strikes, spot, prev, F, T, lot, smile, atm_iv)
         out["iv_rank"] = _iv_history(sym, term_iv or atm_iv)
     return out
 
@@ -392,18 +392,25 @@ def _f(x):
     return "{:,.0f}".format(x) if x == int(x) else "{:,.1f}".format(x)
 
 
-def _chain_view(grid, strikes, spot, prev):
+def _chain_view(grid, strikes, spot, prev, F, T, lot, smile, atm_iv):
+    """Every loaded strike: OI and change (shares and lots), price, IV, Greeks, buildup, strike PCR."""
     rows = []
-    for k in sorted(strikes, key=lambda k: abs(k - spot))[:21]:
+    for k in sorted(strikes):
         row = {"strike": k}
         for i, typ in enumerate(("CE", "PE")):
             g = grid[k][typ]
             chg = (g["oi"] - prev[k][i]) if k in prev else None
             pct = ((g["ltp"] / g["close"] - 1) * 100) if g.get("ltp") and g.get("close") else None
-            row[typ.lower()] = {"oi": g["oi"], "chg": chg, "ltp": g["ltp"], "iv": round(g["iv"] * 100, 1) if g.get("iv") else None,
-                                "pct": round(pct, 1) if pct is not None else None, "label": _label(g["oi"], chg, pct)}
+            iv = g.get("iv") or smile.get(k) or atm_iv
+            gk = greeks(F, k, T, iv, typ)
+            row[typ.lower()] = {"oi": g["oi"], "lots": round(g["oi"] / lot) if lot else None, "chg": chg,
+                                "chg_lots": round(chg / lot) if chg is not None and lot else None,
+                                "ltp": g["ltp"], "close": g.get("close"), "iv": round(g["iv"] * 100, 1) if g.get("iv") else None,
+                                "pct": round(pct, 1) if pct is not None else None, "label": _label(g["oi"], chg, pct),
+                                "delta": round(gk["delta"], 3), "theta": round(gk["theta"], 2), "vega": round(gk["vega"], 2)}
+        row["pcr"] = round(row["pe"]["oi"] / row["ce"]["oi"], 2) if row["ce"]["oi"] else None
         rows.append(row)
-    return sorted(rows, key=lambda r: r["strike"])
+    return rows
 
 
 def _iv_history(sym, iv):

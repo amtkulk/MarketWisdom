@@ -5,7 +5,7 @@
 //    file never changes (a release changes the ?v=), so there is no reason to download
 //    400 KB of JavaScript again on every visit — this is what made repeat visits slow.
 //  * API calls and other sites (Google sign-in, fonts, ads) are not touched.
-const CACHE_NAME = 'market-wisdom-v94';
+const CACHE_NAME = 'market-wisdom-v95';
 const V = CACHE_NAME.split('-v').pop();
 const urlsToCache = [
   '/', '/manifest.json', '/logo-96.jpg',
