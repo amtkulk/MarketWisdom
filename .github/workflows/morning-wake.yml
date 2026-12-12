@@ -1,9 +1,14 @@
 # Wakes the site before the 8 AM scanner run (in case Azure put it to sleep overnight).
-# The server starts the scans itself; this only visits the site. 7:50, 8:05 and 8:20 AM IST.
+# The server starts the scans itself; this only visits the site. 7:50, 8:05 and 8:20 AM IST,
+# and a few minutes before each Telegram global-market snapshot.
 name: morning-wake
 on:
   schedule:
     - cron: "20,35,50 2 * * *"
+    # also just before each Telegram global snapshot (IST 6:00, 9:13, 12, 3, 6, 9, 11 PM)
+    - cron: "20,28 0 * * *"
+    - cron: "33,41 3 * * *"
+    - cron: "20,28 6,9,12,15,17 * * *"
   workflow_dispatch: {}
 jobs:
   wake:

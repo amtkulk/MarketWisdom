@@ -1,0 +1,164 @@
+"""Global market snapshot posted to the Telegram channel at fixed times every day (IST):
+6:00 AM, 8:00 AM, 9:13 AM, 12:00 PM, 3:00 PM, 6:00 PM, 9:00 PM and 11:00 PM.
+
+Uses the same data as the Global Market page (/api/global_market). Each slot is posted once a day;
+what was sent is kept in the database, so a restart never posts twice. If the server was asleep at a
+slot it still posts up to 45 minutes late, and skips it after that (an old snapshot isn't useful).
+"""
+import datetime as dt
+import os
+import sys
+import threading
+import time
+
+SLOTS = ((6, 0), (8, 0), (9, 13), (12, 0), (15, 0), (18, 0), (21, 0), (23, 0))
+LATE_OK = 45            # minutes
+TITLES = {
+    (6, 0): "🌅 Good morning — how the world closed overnight",
+    (8, 0): "☕ Before the Indian open — Asia is trading",
+    (9, 13): "🔔 Indian market opens in 2 minutes",
+    (12, 0): "🕛 Midday global check",
+    (15, 0): "⏳ Last half hour in India — Europe is open",
+    (18, 0): "🌆 After the Indian close",
+    (21, 0): "🇺🇸 US market is open",
+    (23, 0): "🌙 Late night global check",
+}
+_st = {"started": False}
+_lock = threading.Lock()
+
+
+def now_ist():
+    return dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)
+
+
+def fetch():
+    """The Global Market page's data, fetched inside the server."""
+    app = sys.modules.get("app")
+    if not app:
+        import app                                   # noqa: F401  (in tests)
+        app = sys.modules["app"]
+    r = app.app.test_client().get("/api/global_market")
+    if r.status_code != 200:
+        raise RuntimeError("global market data unavailable (HTTP %s)" % r.status_code)
+    return r.get_json()
+
+
+def _row(d):
+    from telegram_push import esc
+    p = d.get("price")
+    if p in (None, "N/A"):
+        return None
+    try:
+        pct = float(d.get("pct") or 0)
+    except (TypeError, ValueError):
+        pct = 0.0
+    dot = "🟢" if pct > 0.05 else "🔴" if pct < -0.05 else "⚪"
+    try:
+        price = "{:,.2f}".format(float(p))
+    except (TypeError, ValueError):
+        price = str(p)
+    return "%s %s  <b>%s</b>  %+.2f%%" % (dot, esc(d.get("name")), price, pct)
+
+
+def message(data, slot):
+    from telegram_push import esc
+    n = now_ist()
+    lines = ["<b>%s</b>" % TITLES.get(slot, "🌍 Global markets"), "🕐 %s IST" % n.strftime("%d %b, %I:%M %p").replace(" 0", " "), ""]
+    for key, head, limit in (("us", "🇺🇸 US", 5), ("europe", "🇪🇺 Europe", 4), ("asia", "🌏 Asia", 6),
+                             ("commodities", "🛢️ Commodities", 5), ("currencies", "💱 Currencies", 4)):
+        rows = [x for x in (_row(d) for d in (data.get(key) or [])[:limit]) if x]
+        if rows:
+            lines.append("<b>%s</b>" % head)
+            lines += rows
+            lines.append("")
+    mv = data.get("movers") or []
+    if mv:
+        lines.append("⚡ <b>Biggest moves:</b> " + ", ".join("%s %+.1f%%" % (esc(m.get("name")), float(m.get("pct") or 0)) for m in mv[:4]))
+        lines.append("")
+    news = [x for x in (data.get("news") or []) if x.get("headline")][:3]
+    if news:
+        lines.append("📰 <b>Top news</b>")
+        for x in news:
+            h = esc(x["headline"])
+            lines.append("• " + ('<a href="%s">%s</a>' % (esc(x["link"]), h) if x.get("link") else h))
+        lines.append("")
+    lines.append("More: marketwisdom.co.in")
+    return "\n".join(lines)
+
+
+def post(slot=None):
+    """Build and post one snapshot now. Returns True when Telegram accepted it."""
+    import telegram_push as tg
+    if not tg.configured("channel"):
+        return False
+    data = fetch()
+    if not any(data.get(k) for k in ("us", "asia", "europe", "commodities")):
+        raise RuntimeError("global market data came back empty")
+    ok = tg.channel(message(data, slot or (now_ist().hour, now_ist().minute)), silent=slot in ((23, 0), (6, 0)))
+    try:
+        import jobs
+        jobs.beat("tg_global", ok, "posted %s" % (("%d:%02d" % slot) if slot else "on demand") if ok else "Telegram refused the post")
+    except Exception:
+        pass
+    return ok
+
+
+def _sent():
+    try:
+        from database import get_screener_results
+        d, _ = get_screener_results("tg_global_sent")
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _mark(day, slot):
+    from database import save_screener_results
+    d = _sent()
+    d = {k: v for k, v in d.items() if k >= (now_ist().date() - dt.timedelta(days=3)).isoformat()}
+    d.setdefault(day, [])
+    key = "%d:%02d" % slot
+    if key not in d[day]:
+        d[day].append(key)
+    save_screener_results("tg_global_sent", d)
+
+
+def due(n=None, sent=None):
+    """The slot to post now, if any."""
+    n = n or now_ist()
+    sent = _sent() if sent is None else sent
+    done = set(sent.get(n.date().isoformat(), []))
+    for h, m in SLOTS:
+        t = dt.datetime.combine(n.date(), dt.time(h, m))
+        if t <= n <= t + dt.timedelta(minutes=LATE_OK) and "%d:%02d" % (h, m) not in done:
+            return (h, m)
+    return None
+
+
+def _loop():
+    time.sleep(20)
+    while True:
+        try:
+            import telegram_push as tg
+            if tg.configured("channel"):
+                slot = due()
+                if slot:
+                    with _lock:
+                        if due() == slot:
+                            _mark(now_ist().date().isoformat(), slot)     # mark first: never double-post
+                            try:
+                                post(slot)
+                            except Exception as e:
+                                print(f"[GlobalSnapshot] {e}")
+                                import jobs
+                                jobs.beat("tg_global", False, str(e)[:200])
+        except Exception as e:
+            print(f"[GlobalSnapshot] loop: {e}")
+        time.sleep(30)
+
+
+def ensure_started():
+    if _st["started"] or os.environ.get("MW_NO_POLLERS") == "1":
+        return
+    _st["started"] = True
+    threading.Thread(target=_loop, daemon=True, name="tg-global").start()

@@ -23,9 +23,10 @@ JOBS = {
     "fo_bhav": ("NSE end-of-day F&O file", 26 * 60, "evening on trading days"),
     "daytrader": ("Day Trader scans", 26 * 60, "9:50 / 11:00 AM and 4:20 PM"),
     "telegram": ("Telegram alerts", None, "when there is something to send"),
+    "tg_global": ("Global market snapshot → Telegram", 4 * 60, "6, 8, 9:13 AM, 12, 3, 6, 9, 11 PM"),
 }
 MARKET_ONLY = {"oi_writers", "paper_orders"}
-DAYTIME_ONLY = {"ipo"}
+DAYTIME_ONLY = {"ipo", "tg_global"}
 _mem = {}
 _lock = threading.Lock()
 _last_save = [0.0]
