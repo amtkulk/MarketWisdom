@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v99"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v100"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -3856,10 +3856,18 @@ def api_health_tg():
     if err:
         return err
     import telegram_push
+    target = (request.get_json(silent=True) or {}).get("target") or "admin"
+    if target == "channel":
+        if not telegram_push.configured("channel"):
+            return jsonify({"ok": False, "message": "Channel isn't set up: add TELEGRAM_BOT_TOKEN and TELEGRAM_CHANNEL_ID in Azure."})
+        ok = telegram_push._send(os.environ.get("TELEGRAM_CHANNEL_ID", "").strip(), "✅ Market Wisdom — channel posting is working.")
+        return jsonify({"ok": ok, "message": "Posted — check the channel." if ok else
+                        "Telegram refused: make the bot an admin of the channel (with 'Post Messages') and check the channel id."})
     if not telegram_push.configured("admin"):
         return jsonify({"ok": False, "message": "Telegram isn't set up: add TELEGRAM_BOT_TOKEN and TELEGRAM_ADMIN_CHAT_ID in Azure."})
     ok = telegram_push._send(os.environ.get("TELEGRAM_ADMIN_CHAT_ID", "").strip(), "✅ Market Wisdom test message — alerts are working.")
-    return jsonify({"ok": ok, "message": "Sent — check Telegram." if ok else "Telegram refused the message; check the token and chat id."})
+    return jsonify({"ok": ok, "message": "Sent — check Telegram." if ok else
+                    "Telegram refused: press START in your bot's chat first, then check the token and your chat id."})
 
 
 @app.route("/api/stock-of-the-day")
