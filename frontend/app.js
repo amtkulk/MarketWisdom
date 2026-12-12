@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v95',
+    VERSION: 'v96',
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -3736,12 +3736,60 @@ const app = {
         `;
     },
 
+    // ── Stock of the Day (Stock Overview page): stocks found by the most scanners, 9 AM – 11 PM ──
+    async renderStockOfDay() {
+        const box = document.getElementById('sotd-box'); if (!box || !this._isAdmin()) return;
+        const esc = t => String(t === null || t === undefined ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+        let d;
+        try {
+            const r = await fetch(`${API_BASE_URL}/stock-of-the-day`, { headers: api._authH ? api._authH() : {}, cache: 'no-store' });
+            d = await r.json();
+        } catch (e) { return; }
+        if (!document.getElementById('sotd-box')) return;
+        if (!d || !d.show) {
+            box.innerHTML = d && d.message ? '<div class="card" style="padding:12px 16px;font-size:12.5px;color:var(--text-secondary)">⭐ <b>Stock of the Day</b> · ' + esc(d.message) + '</div>' : '';
+            return;
+        }
+        const td = 'padding:8px 8px;border-bottom:1px solid rgba(15,23,42,0.06);text-align:left;font-size:13px;vertical-align:top';
+        const chip = f => '<span title="' + esc(f.label + ' #' + f.rank + ' of ' + f.of + (f.why ? ' · ' + f.why : '')) + '" style="display:inline-block;margin:0 4px 4px 0;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;background:rgba(79,70,229,0.08);color:var(--text-accent);white-space:nowrap">' + esc(f.label) + ' <span style="font-weight:500;color:var(--text-secondary)">#' + f.rank + '</span></span>';
+        let h = '<div class="card" style="padding:16px 18px;margin-bottom:16px;border-color:rgba(234,179,8,0.45)">'
+            + '<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:baseline">'
+            + '<div class="section-title" style="margin:0">⭐ Stock of the Day</div>'
+            + '<span style="font-size:11.5px;color:var(--text-secondary)">Built ' + esc(d.built) + ' · shown until 11 PM · from ' + d.sources_ok + ' of ' + d.sources_total + ' scanners</span></div>'
+            + '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;line-height:1.5">Stocks picked by the <b>most</b> of our scanners today (at least 2), strongest first' + (d.total_candidates > d.rows.length ? ' — top ' + d.rows.length + ' of ' + d.total_candidates : '') + '. Tap a name for its full overview.</div>';
+        if (!d.rows.length) h += '<div style="padding:18px 4px;font-size:13px;color:var(--text-secondary)">No stock was picked by two or more scanners today.</div>';
+        else {
+            const nw = (box.clientWidth || 800) < 600;
+            h += '<div style="overflow-x:auto;margin-top:10px"><table style="width:100%;border-collapse:collapse' + (nw ? '' : ';min-width:560px') + '"><thead><tr style="font-size:11px;color:var(--text-secondary)"><th style="' + td + '">#</th><th style="' + td + '">Stock</th><th style="' + td + '">Found in</th>' + (nw ? '' : '<th style="' + td + '">Picked by</th>') + '<th style="' + td + ';text-align:right">Price</th></tr></thead><tbody>';
+            d.rows.forEach(r => {
+                const dots = '<span style="letter-spacing:1px">' + '●'.repeat(r.hits) + '<span style="color:rgba(15,23,42,0.15)">' + '●'.repeat(Math.max(0, d.sources_total - r.hits)) + '</span></span>';
+                h += '<tr><td style="' + td + ';font-weight:800;color:var(--text-secondary)">' + r.rank + '</td>'
+                    + '<td style="' + td + '"><a href="#" class="sotd-go" data-s="' + esc(r.symbol) + '" style="font-weight:800;color:var(--text-primary);text-decoration:none">' + esc(r.symbol) + '</a>' + this.stockLinks(r.symbol) + (r.name ? '<div style="font-size:11px;color:var(--text-secondary)">' + esc(r.name) + '</div>' : '') + (nw ? '<div style="margin-top:5px">' + r.found.map(chip).join('') + '</div>' : '') + '</td>'
+                    + '<td style="' + td + ';white-space:nowrap"><b style="color:' + (r.hits >= 4 ? 'var(--green)' : r.hits === 3 ? '#a16207' : 'var(--text-primary)') + '">' + r.hits + ' of ' + d.sources_total + '</b><div style="font-size:11px;color:#eab308">' + dots + '</div></td>'
+                    + (nw ? '' : '<td style="' + td + '">' + r.found.map(chip).join('') + '</td>')
+                    + '<td style="' + td + ';text-align:right;font-variant-numeric:tabular-nums">' + (r.price !== null && r.price !== undefined ? '₹' + Number(r.price).toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '—') + '</td></tr>';
+            });
+            h += '</tbody></table></div>';
+        }
+        const bad = (d.sources || []).filter(s => s.status !== 'ok');
+        h += '<div style="font-size:11px;color:var(--text-secondary);margin-top:8px;line-height:1.6">Scanners used: ' + (d.sources || []).filter(s => s.status === 'ok').map(s => esc(s.label) + (s.when ? ' (' + esc(s.when) + ')' : '')).join(' · ')
+            + (bad.length ? '<br>Left out today: ' + bad.map(s => esc(s.label) + ' — ' + esc(s.note || s.status)).join(' · ') : '')
+            + '<br>#n = the stock\'s rank in that scanner. Master, Small/Mid and Micro Cap cover different company sizes, so a stock rarely appears in all seven. Not a buy recommendation — check each one.</div>';
+        box.innerHTML = h + '</div>';
+        box.querySelectorAll('.sotd-go').forEach(a => a.addEventListener('click', ev => {
+            ev.preventDefault();
+            const inp = document.getElementById('ovr-company'), btn = document.getElementById('btn-overview');
+            if (inp && btn) { inp.value = a.dataset.s; btn.click(); document.getElementById('overview-result').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+        }));
+    },
+
     renderStockOverview(container) {
         container.innerHTML = `
             <div style="margin-bottom:24px">
                 <h2 style="font-size:22px;font-weight:800;color:var(--text-primary);margin-bottom:4px">🧭 Stock Overview</h2>
                 <p style="font-size:13px;color:var(--text-secondary)">Live price · CAGR · RSI · Chart · Shareholding · Quarterly Results · News — sourced from NSE, Screener.in &amp; computed indicators</p>
             </div>
+            <div id="sotd-box"></div>
             <div class="card">
                 <div style="display:flex;gap:10px;flex-wrap:wrap">
                     <input type="text" id="ovr-company" placeholder="Company name or NSE ticker e.g. Reliance / RELIANCE" style="flex:2;min-width:200px"/>
@@ -3784,6 +3832,7 @@ const app = {
 
         document.getElementById('btn-overview').addEventListener('click', run);
         document.getElementById('ovr-company').addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+        this.renderStockOfDay();
     },
 
     renderOverviewResult(container, d) {

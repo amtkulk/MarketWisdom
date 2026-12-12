@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v95"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v96"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -316,6 +316,11 @@ def _start_background_readers():
         oi_writers.ensure_started()                # Nifty option OI every 3 min in market hours
     except Exception as e:
         print(f"[OI writers] start failed: {e}")
+    try:
+        import stock_of_day
+        stock_of_day.ensure_started()              # Stock of the Day list at 9 AM
+    except Exception as e:
+        print(f"[StockOfDay] start failed: {e}")
 
 
 @app.route("/api/version")
@@ -3759,6 +3764,24 @@ def api_orders_pdf():
     if not url:
         return jsonify({"error": "Invalid attachment name."}), 400
     return redirect(url, code=302)
+
+
+@app.route("/api/stock-of-the-day")
+def api_stock_of_the_day():
+    """Stocks found by the most scanners (built at 9 AM, shown until 11 PM). Admins, like the scanners."""
+    u, err = _require_admin()
+    if err:
+        return err
+    import stock_of_day
+    stock_of_day.ensure_started()
+    try:
+        if request.args.get("rebuild") == "1":
+            stock_of_day.build()
+        return jsonify(stock_of_day.view())
+    except Exception as e:
+        import traceback
+        print(traceback.format_exc())
+        return jsonify({"show": False, "message": "Could not build Stock of the Day: " + str(e)[:120]}), 200
 
 
 @app.route("/api/ipo", methods=["GET"])
