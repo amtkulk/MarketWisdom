@@ -98,7 +98,11 @@ const Paper = {
         this.stop();
         let pf = null;
         try { pf = JSON.parse(localStorage.getItem('mw_paper_prefill') || 'null'); localStorage.removeItem('mw_paper_prefill'); } catch (e) { pf = null; }
-        if (pf && (Date.now() - (pf.at || 0) > 10 * 60 * 1000 || pf.seg !== 'FO' || !Array.isArray(pf.legs))) pf = null;
+        if (pf && (Date.now() - (pf.at || 0) > 10 * 60 * 1000 || !((pf.seg === 'FO' && Array.isArray(pf.legs)) || (pf.seg === 'EQ' && pf.symbol)))) pf = null;
+        if (pf && pf.seg === 'EQ') {              // a stock idea sent from the Swing Trades page
+            this._eqPrefill = pf; pf = null;
+            if (!startTab) startTab = 'EQ';
+        }
         if (pf && !startTab) startTab = 'FO';
         if (startTab && startTab !== this.tab) this.switchTab(startTab);
         if (pf) {                                 // a strategy sent from the Options Strategy Radar
@@ -185,6 +189,21 @@ const Paper = {
         if (this.tab === 'ADMIN') return this.showAdmin(b);
         b.innerHTML = '<div id="pt-summary"></div>' + (this.tab === 'EQ' ? this.eqPadHtml() : this.foPadHtml()) + '<div id="pt-pos"></div><div id="pt-pend"></div><div id="pt-orders"></div>' + this.rateCard(this.tab);
         if (this.tab === 'EQ') this.wireEq(); else this.wireFo();
+        if (this._eqPrefill && this.tab === 'EQ') {
+            const p = this._eqPrefill; this._eqPrefill = null;
+            setTimeout(() => {
+                const sym = document.getElementById('pt-sym'), qty = document.getElementById('pt-qty');
+                if (!sym) return;
+                sym.value = p.symbol; if (qty && p.qty) qty.value = p.qty;
+                this.product = p.product || 'CNC';
+                document.querySelectorAll('.pt-prod').forEach(b => { const on = b.dataset.p === this.product; b.style.background = on ? 'var(--text-accent)' : 'var(--bg-card)'; b.style.color = on ? '#fff' : 'var(--text-secondary)'; });
+                const t = this._tx('eq'); t.type = 'MARKET'; t.price = ''; t.sl = String(p.sl || ''); t.tgt = String(p.target || '');
+                const box = document.querySelector('.pt-tx[data-w="eq"]');
+                if (box) { box.querySelector('.pt-sl').value = t.sl; box.querySelector('.pt-tg').value = t.tgt; }
+                this.pickSymbol(p.symbol);
+                this.toast('Loaded ' + p.symbol + ' from Swing Trades: ' + (p.qty || 1) + ' shares, stop-loss ' + p.sl + ', target ' + p.target + '.' + (p.limit ? ' This idea only triggers above ' + p.limit + ' — wait for the price to get there before buying.' : ' Check it, then press BUY.'));
+            }, 300);
+        }
         if (this._prefillMsg && this.tab === 'FO') {
             const m = this._prefillMsg; this._prefillMsg = null;
             setTimeout(() => { this.toast(m); this.paintBasket(); this.runPreview(); }, 300);

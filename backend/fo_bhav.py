@@ -50,12 +50,38 @@ def parse_bhavcopy(raw_zip):
     text = io.TextIOWrapper(zf.open(name), encoding="utf-8-sig", newline="")
     rd = csv.DictReader(text)
     out, spot, tdate, strikes = {}, {}, None, {}
+    fut, opt = {}, {}                               # every F&O stock: futures OI/price, option OI totals
     horizon = (now_ist().date() + dt.timedelta(days=70)).isoformat()
     for r in rd:
         sym = (r.get("TckrSymb") or "").strip().upper()
+        ot = (r.get("OptnTp") or "").strip().upper()
+        if sym and sym not in SYMBOLS:
+            try:
+                oi_ = float(r.get("OpnIntrst") or 0)
+                chg_ = float(r.get("ChngInOpnIntrst") or 0)
+                exp_ = (r.get("XpryDt") or "").strip()
+                tdate = tdate or _parse_date(r.get("TradDt") or r.get("BizDt"))
+                if ot in ("CE", "PE"):
+                    o = opt.setdefault(sym, {"ce": 0.0, "pe": 0.0, "ce_chg": 0.0, "pe_chg": 0.0, "top_ce": None})
+                    k = "ce" if ot == "CE" else "pe"
+                    o[k] += oi_
+                    o[k + "_chg"] += chg_
+                    sp_ = float(r.get("StrkPric") or 0)
+                    und = float(r.get("UndrlygPric") or 0)
+                    if ot == "CE" and und and sp_ > und and (o["top_ce"] is None or chg_ > o["top_ce"][1]):
+                        o["top_ce"] = [sp_, chg_, oi_]
+                elif (r.get("FinInstrmTp") or "").strip().upper() in ("STF", "FUTSTK") or not ot:
+                    f = fut.setdefault(sym, {"oi": 0.0, "chg": 0.0, "exp": None, "close": None, "prev": None})
+                    f["oi"] += oi_
+                    f["chg"] += chg_
+                    if f["exp"] is None or exp_ < f["exp"]:
+                        f.update(exp=exp_, close=float(r.get("ClsPric") or 0) or None,
+                                 prev=float(r.get("PrvsClsgPric") or 0) or None)
+            except (ValueError, TypeError):
+                pass
+            continue
         if sym not in SYMBOLS:
             continue
-        ot = (r.get("OptnTp") or "").strip().upper()
         if ot not in ("CE", "PE"):
             continue
         exp = _parse_date(r.get("XpryDt") or r.get("FininstrmActlXpryDt"))
@@ -88,7 +114,8 @@ def parse_bhavcopy(raw_zip):
             pass
     if not out:
         raise ValueError("no index options found in the file")
-    return {"trade_date": tdate.isoformat() if tdate else None, "symbols": out, "spot": spot, "strikes": strikes}
+    return {"trade_date": tdate.isoformat() if tdate else None, "symbols": out, "spot": spot, "strikes": strikes,
+            "fut": fut, "opt": opt}
 
 
 def _candidate_dates(now=None):
@@ -137,7 +164,7 @@ def latest(download=None, now=None):
         _mem["data"] = data
         newest_possible = _candidate_dates(now)[0].isoformat()
         old = None
-        if data and "strikes" not in data and not _mem.get("upgraded"):   # saved by an older version:
+        if data and ("strikes" not in data or "fut" not in data) and not _mem.get("upgraded"):   # saved by an older version:
             old, data, _mem["checked"], _mem["upgraded"] = data, None, 0, True  # fetch again for strike-wise OI
         fresh = data and data.get("trade_date") == newest_possible
         if fresh or time.time() - _mem["checked"] < RECHECK_SECS:

@@ -229,11 +229,44 @@ def _loop():
                 n = now_ist()
                 if n.time() >= REFRESH_AFTER or n.time() < dt.time(8, 30) or _mem["data"] is None:
                     refresh_soon()
+            _evening_jobs()
             import jobs
             jobs.watch_late()
         except Exception as e:
             print(f"[EOD] loop: {e}")
         time.sleep(300)
+
+
+_evening = {"day": None}
+
+
+def _evening_jobs():
+    """After NSE publishes its evening files (~7:15 PM): F&O positioning + delivery, then the swing list
+    again with them. In the morning, rebuild the swing list if the server slept through the evening."""
+    n = now_ist()
+    day = n.date().isoformat()
+    if _trading(n.date()) and n.time() >= dt.time(19, 15) and _evening["day"] != day and _fresh(_mem["data"]):
+        _evening["day"] = day
+        for mod, fn in (("fno_positioning", "build"), ("swing", "build")):
+            try:
+                getattr(__import__(mod), fn)()
+            except Exception as e:
+                print(f"[EOD] evening {mod}: {e}")
+                try:
+                    import jobs
+                    jobs.beat(mod if mod != "fno_positioning" else "fno_positioning", False, str(e)[:200])
+                except Exception:
+                    pass
+    if dt.time(7, 30) <= n.time() <= dt.time(9, 0) and _fresh(_mem["data"]):
+        try:
+            import swing
+            d = swing.get() or {}
+            if d.get("session") != _mem["data"]["index"]["NIFTY"]["d"][-1]:
+                import fno_positioning
+                fno_positioning.build()
+                swing.build()
+        except Exception as e:
+            print(f"[EOD] morning swing: {e}")
 
 
 _started = [False]

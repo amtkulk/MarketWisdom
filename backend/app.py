@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v97"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v98"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -3805,6 +3805,39 @@ def api_track_record_eval():
         return jsonify(track_record.evaluate())
     except Exception as e:
         return jsonify({"error": "Scoring failed: " + str(e)[:140]}), 500
+
+
+@app.route("/api/swing")
+def api_swing():
+    """Admin: swing-trade picks with entry/stop/target and historical odds; sectors, events, F&O, delivery."""
+    u, err = _require_admin()
+    if err:
+        return err
+    import swing, eod, threading
+    eod.ensure_started()
+    d = swing.get()
+    data = eod.get(wait=False)
+    latest = ((data or {}).get("index", {}).get("NIFTY") or {}).get("d", [None])[-1] if data else None
+    building = False
+    if (not d or (latest and d.get("session") != latest)) and not getattr(api_swing, "_busy", False):
+        def run():
+            api_swing._busy = True
+            try:
+                swing.build()
+            except Exception as e:
+                print(f"[Swing] build: {e}")
+                try:
+                    import jobs
+                    jobs.beat("swing", False, str(e)[:200])
+                except Exception:
+                    pass
+            finally:
+                api_swing._busy = False
+        threading.Thread(target=run, daemon=True, name="swing-build").start()
+        building = True
+    out = dict(d or {"picks": [], "empty": True})
+    out["building"] = building or getattr(api_swing, "_busy", False)
+    return jsonify(out)
 
 
 @app.route("/api/health")

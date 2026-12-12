@@ -99,6 +99,136 @@ const Insights = {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     },
 
+    // ── Swing Trades (2–3 days) ──
+    async renderSwing(container) {
+        const box = document.createElement('div'); box.id = 'sw-root';
+        container.innerHTML = ''; container.appendChild(box);
+        box.innerHTML = '<div style="margin-bottom:12px"><h2 style="margin:0 0 4px">🚀 Swing Trades <span style="font-weight:500;font-size:15px;color:var(--text-secondary)">· 2–3 day ideas</span></h2>'
+            + '<div style="color:var(--text-secondary);font-size:13.5px;line-height:1.55;max-width:920px">Stocks with a real chance of +5–10% in 2–3 days: tight-range breakouts, leaders of the strongest sectors and gap-ups that held — boosted by futures buildup, delivery spikes, order wins and big deals. Every idea comes with entry, stop, target and <b>how often the same setup worked in the past</b>. Updated every evening after the close.</div></div>'
+            + '<div id="sw-body"><div class="card" style="padding:30px;text-align:center;color:var(--text-secondary)"><span class="spinner"></span> Loading…</div></div>';
+        let d;
+        try { d = await this.get('/swing'); } catch (e) { document.getElementById('sw-body').innerHTML = '<div class="card" style="padding:18px;color:var(--red)">' + this.e(e.message) + '</div>'; return; }
+        if (!document.getElementById('sw-body')) return;
+        if (d.empty || !d.built) {
+            document.getElementById('sw-body').innerHTML = '<div class="card" style="padding:24px;text-align:center;color:var(--text-secondary);font-size:13.5px"><span class="spinner"></span> Building the first list — downloading two years of daily prices for the Nifty 500 and replaying every setup. This takes a few minutes the first time; the page will refresh itself.</div>';
+            setTimeout(() => { if (document.getElementById('sw-root')) this.renderSwing(container); }, 45000);
+            return;
+        }
+        this._sw = d; this._swTab = this._swTab || 'picks';
+        let cap = 500000, riskPct = 1;
+        try { cap = +localStorage.getItem('mw_sw_cap') || cap; riskPct = +localStorage.getItem('mw_sw_risk') || riskPct; } catch (e) {}
+        this._swCap = cap; this._swRisk = riskPct;
+        this.paintSwing();
+    },
+    paintSwing() {
+        const d = this._sw, body = document.getElementById('sw-body'); if (!d || !body) return;
+        const T = this._swTab;
+        const tab = (k, lab, n) => '<button class="sw-t" data-k="' + k + '" style="padding:7px 13px;border-radius:18px;font-weight:700;font-size:12.5px;cursor:pointer;border:1px solid ' + (T === k ? 'var(--text-accent);background:var(--text-accent);color:#fff' : 'var(--border-color);background:var(--bg-card);color:var(--text-secondary)') + '">' + lab + (n !== undefined ? ' <span style="opacity:.75">' + n + '</span>' : '') + '</button>';
+        let h = '<div class="card" style="padding:12px 14px;margin-bottom:12px;display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end">'
+            + '<label style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px">Your capital (₹)<input id="sw-cap" type="number" min="10000" step="10000" value="' + this._swCap + '" style="width:140px;padding:7px 9px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-card);color:var(--text-primary)"></label>'
+            + '<label style="font-size:12px;color:var(--text-secondary);display:grid;gap:4px">Risk per trade (%)<input id="sw-risk" type="number" min="0.25" max="3" step="0.25" value="' + this._swRisk + '" style="width:90px;padding:7px 9px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-card);color:var(--text-primary)"></label>'
+            + '<div style="font-size:12px;color:var(--text-secondary);flex:1;min-width:240px;line-height:1.5">Each idea shows how many shares to buy so that hitting the stop loses only <b>' + this._swRisk + '% (₹' + Math.round(this._swCap * this._swRisk / 100).toLocaleString('en-IN') + ')</b> of your capital. Built ' + this.e(d.built) + ' from the ' + this.e(d.session) + ' close' + (d.mood ? ' · market mood: <b>' + this.e(d.mood) + '</b>' + (d.mood !== 'good' ? ' (showing only the strongest ' + d.limit + ')' : '') : '') + '.</div></div>';
+        h += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">' + tab('picks', '⭐ Top picks', d.picks.length) + tab('breakouts', '🚀 Breakouts', d.breakouts.length) + tab('ready', '🎯 Ready', d.ready.length)
+            + tab('sectors', '🏆 Sectors & leaders') + tab('events', '⚡ Gaps & events', d.gaps.length + d.events.orders.length + d.events.deals.length) + tab('fno', '📊 F&O & delivery') + tab('odds', '🎲 Odds') + '</div>';
+        if (T === 'picks') h += d.picks.length ? '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px">' + d.picks.map(r => this.swCard(r)).join('') + '</div>' : this.swEmpty('No stock passes all the checks today' + (d.mood && d.mood !== 'good' ? ' — in a weak market only the very strongest setups are shown, and sometimes there are none. That is the system protecting your capital.' : '.'));
+        if (T === 'breakouts') h += this.swList(d.breakouts, 'No tight-range breakouts today.');
+        if (T === 'ready') h += this.swList(d.ready, 'No stock is coiled just under its breakout level today.', 'These have not broken out yet: the entry is a buy-stop just above the range. If the price never gets there, there is no trade.');
+        if (T === 'sectors') h += this.swSectors(d);
+        if (T === 'events') h += this.swEvents(d);
+        if (T === 'fno') h += this.swFno(d);
+        if (T === 'odds') h += this.swOdds(d);
+        h += '<div style="font-size:11px;color:var(--text-secondary);margin-top:14px;line-height:1.6">Only stocks that move at least 2% a day on average (ATR) qualify — a stock that moves 1% a day rarely makes 5–10% in three. Entries are at the close (breakouts, leaders, gaps) or a buy-stop above the range (ready). Stops sit under the range / 20-day average, capped at 1.5× ATR. Odds replay each setup on every Nifty 500 stock over the last two years: "+5% before stop" counts trades where the price touched +5% within 3 days without first hitting the stop. Past odds are a guide, not a promise. Not investment advice.</div>';
+        body.innerHTML = h;
+        body.querySelectorAll('.sw-t').forEach(b => b.addEventListener('click', () => { this._swTab = b.dataset.k; this.paintSwing(); }));
+        const cap = document.getElementById('sw-cap'), rk = document.getElementById('sw-risk');
+        const upd = () => { this._swCap = Math.max(10000, +cap.value || 500000); this._swRisk = Math.min(3, Math.max(0.25, +rk.value || 1)); try { localStorage.setItem('mw_sw_cap', this._swCap); localStorage.setItem('mw_sw_risk', this._swRisk); } catch (e) {} this.paintSwing(); };
+        cap.addEventListener('change', upd); rk.addEventListener('change', upd);
+        body.querySelectorAll('.sw-paper').forEach(b => b.addEventListener('click', () => this.swPaper(b.dataset.s)));
+    },
+    swEmpty(t) { return '<div class="card" style="padding:22px;text-align:center;color:var(--text-secondary);font-size:13.5px;line-height:1.6">' + this.e(t) + '</div>'; },
+    swQty(r) { const risk = this._swCap * this._swRisk / 100, per = r.entry - r.stop; if (per <= 0) return 0; return Math.max(0, Math.min(Math.floor(risk / per), Math.floor(this._swCap / r.entry))); },
+    swOddsTxt(r) {
+        const o = r.stock_odds || r.odds;
+        if (!o) return '<span style="color:var(--text-secondary)">Not enough history for this setup yet</span>';
+        return '<b style="color:' + (o.win_pct >= 35 ? 'var(--green)' : o.win_pct >= 22 ? '#a16207' : 'var(--red)') + '">' + o.win_pct + '%</b> reached +5% before the stop within 3 days <span style="color:var(--text-secondary)">(' + (r.stock_odds ? 'this stock, ' + o.signals + ' past signals' : 'all stocks, ' + Number(o.signals).toLocaleString('en-IN') + ' past signals') + ')</span>';
+    },
+    swCard(r) {
+        const q = this.swQty(r), rs = v => '₹' + Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+        const pc = (a) => ((a / r.entry - 1) * 100);
+        const lk = typeof app !== 'undefined' && app.stockLinks ? app.stockLinks(r.symbol) : '';
+        return '<div class="card" style="padding:14px 16px;margin:0;display:flex;flex-direction:column">'
+            + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start"><div><div style="font-weight:800;font-size:16px">' + (r.rank ? '<span style="color:var(--text-secondary);font-size:13px">#' + r.rank + '</span> ' : '') + this.e(r.symbol) + lk + '</div>'
+            + '<div style="font-size:11.5px;color:var(--text-secondary)">' + this.e(r.name || '') + ' · ' + this.e(r.industry) + (r.sector_rank ? ' (#' + r.sector_rank + ' sector)' : '') + '</div></div>'
+            + '<div style="text-align:right"><div style="font-size:11px;font-weight:800;padding:3px 9px;border-radius:10px;background:rgba(79,70,229,0.08);color:var(--text-accent);white-space:nowrap">' + this.e(r.setup_label) + '</div><div style="font-size:11px;color:var(--text-secondary);margin-top:3px">score ' + r.score + '</div></div></div>'
+            + '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px;font-size:12px">'
+            + '<div><div style="color:var(--text-secondary);font-size:10.5px">' + (r.buy_stop ? 'BUY ABOVE' : 'ENTRY') + '</div><b>' + rs(r.entry) + '</b><div style="font-size:10.5px;color:var(--text-secondary)">now ' + rs(r.price) + ' <span style="color:' + this.col(r.chg) + '">' + this.pct(r.chg, 1) + '</span></div></div>'
+            + '<div><div style="color:var(--text-secondary);font-size:10.5px">STOP</div><b style="color:var(--red)">' + rs(r.stop) + '</b><div style="font-size:10.5px;color:var(--red)">−' + r.risk_pct.toFixed(1) + '%</div></div>'
+            + '<div><div style="color:var(--text-secondary);font-size:10.5px">TARGET</div><b style="color:var(--green)">' + rs(r.target) + '</b><div style="font-size:10.5px;color:var(--green)">+' + pc(r.target).toFixed(1) + '%</div></div>'
+            + '<div><div style="color:var(--text-secondary);font-size:10.5px">STRETCH</div><b style="color:var(--green)">' + rs(r.target2) + '</b><div style="font-size:10.5px;color:var(--green)">+10%</div></div></div>'
+            + '<div style="font-size:12px;margin-top:8px;line-height:1.5">🎲 ' + this.swOddsTxt(r) + '</div>'
+            + '<ul style="margin:8px 0 0;padding-left:18px;font-size:12px;line-height:1.55">' + r.reasons.map(x => '<li>' + this.e(x) + '</li>').join('') + '</ul>'
+            + '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:auto;padding-top:10px;flex-wrap:wrap"><span style="font-size:12px">Buy <b>' + q.toLocaleString('en-IN') + '</b> shares <span style="color:var(--text-secondary)">(' + rs(Math.round(q * r.entry)) + ' · moves ' + r.atr_pct + '%/day)</span></span>'
+            + '<button class="btn sw-paper" data-s="' + this.e(r.symbol) + '" style="padding:6px 12px;font-size:12px">📝 Paper trade</button></div></div>';
+    },
+    swList(rows, empty, note) {
+        if (!rows.length) return this.swEmpty(empty);
+        return (note ? '<div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:10px">' + this.e(note) + '</div>' : '') + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px">' + rows.map(r => this.swCard(r)).join('') + '</div>';
+    },
+    swSectors(d) {
+        const td = 'padding:7px 8px;border-bottom:1px solid rgba(15,23,42,0.06);font-size:12.5px;text-align:right;white-space:nowrap';
+        const mx = Math.max(1, ...d.sectors.map(s => Math.abs(s.score)));
+        let h = '<div class="card" style="padding:14px 16px"><div class="section-title" style="margin:0 0 4px">Sector strength this week</div><div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px">Median move of each industry\'s Nifty 500 stocks versus Nifty (5 days: ' + this.pct(d.nifty.r5, 1) + ', 20 days: ' + this.pct(d.nifty.r20, 1) + '). Money rotates sector by sector — leaders of the top sectors make the biggest short-term moves.</div>'
+            + '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:680px"><thead><tr style="font-size:11px;color:var(--text-secondary)"><th style="' + td + ';text-align:left">#</th><th style="' + td + ';text-align:left">Industry</th><th style="' + td + ';text-align:left">Strength</th><th style="' + td + '">5 days vs Nifty</th><th style="' + td + '">20 days vs Nifty</th><th style="' + td + '">Stocks rising</th><th style="' + td + ';text-align:left">Leaders</th></tr></thead><tbody>';
+        d.sectors.forEach(s => {
+            h += '<tr' + (s.rank <= 3 ? ' style="background:rgba(22,163,74,0.05)"' : '') + '><td style="' + td + ';text-align:left;font-weight:800">' + s.rank + '</td><td style="' + td + ';text-align:left;font-weight:700">' + this.e(s.industry) + ' <span style="font-weight:500;color:var(--text-secondary);font-size:11px">' + s.stocks + '</span></td>'
+                + '<td style="' + td + ';text-align:left"><span style="display:inline-block;height:8px;border-radius:4px;width:' + Math.round(Math.abs(s.score) / mx * 90) + 'px;background:' + (s.score >= 0 ? 'var(--green)' : 'var(--red)') + ';opacity:.75"></span></td>'
+                + '<td style="' + td + ';color:' + this.col(s.vs_nifty5) + '">' + this.pct(s.vs_nifty5, 1) + '</td><td style="' + td + ';color:' + this.col(s.vs_nifty20) + '">' + this.pct(s.vs_nifty20, 1) + '</td><td style="' + td + '">' + s.rising + '%</td>'
+                + '<td style="' + td + ';text-align:left;font-size:11.5px">' + s.leaders.map(x => this.e(x)).join(', ') + '</td></tr>';
+        });
+        h += '</tbody></table></div></div>';
+        if (d.leaders.length) h += '<div class="section-title" style="margin:16px 0 8px">🏆 Leaders inside the top-3 sectors</div>' + this.swList(d.leaders, '');
+        return h;
+    },
+    swEvents(d) {
+        let h = '<div class="section-title" style="margin:0 0 8px">⚡ Gap-ups that held (last 3 sessions)</div><div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:10px">A 4%+ gap on twice the normal volume that hasn\'t been filled — often results or big news. Stocks that gap up on results tend to keep drifting up for days ("post-results drift").</div>' + this.swList(d.gaps, 'No qualifying gap-ups in the last 3 sessions.');
+        const td = 'padding:6px 8px;border-bottom:1px solid rgba(15,23,42,0.06);font-size:12.5px;text-align:left';
+        h += '<div class="card" style="padding:14px 16px;margin-top:14px"><div class="section-title" style="margin:0 0 8px">📃 Fresh order wins (NSE filings, last 4 days)</div>'
+            + (d.events.orders.length ? '<table style="width:100%;border-collapse:collapse">' + d.events.orders.map(o => '<tr><td style="' + td + ';font-weight:800;white-space:nowrap">' + this.e(o.symbol) + '</td><td style="' + td + ';white-space:nowrap;color:var(--text-secondary)">' + this.e(o.date) + '</td><td style="' + td + '">' + (o.link ? '<a href="' + this.e(o.link) + '" target="_blank" rel="noopener">' + this.e(o.text || 'filing') + '</a>' : this.e(o.text)) + '</td></tr>').join('') + '</table>' : '<div style="color:var(--text-secondary);font-size:13px">None in the last 4 days.</div>') + '</div>';
+        h += '<div class="card" style="padding:14px 16px;margin-top:14px"><div class="section-title" style="margin:0 0 8px">🤝 Big bulk / block BUY deals (₹5 Cr+)</div>'
+            + (d.events.deals.length ? '<table style="width:100%;border-collapse:collapse">' + d.events.deals.map(o => '<tr><td style="' + td + ';font-weight:800">' + this.e(o.symbol) + '</td><td style="' + td + '">' + this.e(o.client) + '</td><td style="' + td + ';white-space:nowrap">₹' + o.value_cr + ' Cr @ ' + o.price + '</td><td style="' + td + ';color:var(--text-secondary)">' + this.e(o.kind) + ' · ' + this.e(o.day) + '</td></tr>').join('') + '</table>' : '<div style="color:var(--text-secondary);font-size:13px">None found (NSE publishes these after the close).</div>') + '</div>';
+        return h + '<div style="font-size:11px;color:var(--text-secondary);margin-top:8px">Promoter / insider buying needs NSE\'s live website, which blocks our server, so it isn\'t included.</div>';
+    },
+    swFno(d) {
+        const td = 'padding:6px 8px;border-bottom:1px solid rgba(15,23,42,0.06);font-size:12.5px;text-align:right;white-space:nowrap';
+        const tbl = (rows, cols) => rows.length ? '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="font-size:11px;color:var(--text-secondary)">' + cols.map(c => '<td style="' + td + ';' + (c[2] || '') + '">' + c[0] + '</td>').join('') + '</tr>' + rows.map(r => '<tr>' + cols.map(c => '<td style="' + td + ';' + (c[2] || '') + '">' + c[1](r) + '</td>').join('') + '</tr>').join('') + '</table></div>' : '<div style="color:var(--text-secondary);font-size:13px">No data yet (NSE publishes its files around 6–7 PM).</div>';
+        const lab = l => '<b style="color:' + (l === 'Long buildup' || l === 'Short covering' ? 'var(--green)' : 'var(--red)') + '">' + this.e(l) + '</b>';
+        let h = '<div class="card" style="padding:14px 16px"><div class="section-title" style="margin:0 0 4px">Futures: where the big money is adding (' + this.e(d.fno.date || '—') + ')</div><div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px">Price up + open interest up = long buildup (new buyers). Price up + OI down = short covering (sellers running). Both are bullish for the next few days.</div>'
+            + tbl(d.fno.long, [['Stock', r => '<b>' + this.e(r.symbol) + '</b>', 'text-align:left'], ['Signal', r => lab(r.label), 'text-align:left'], ['Futures price', r => '<span style="color:' + this.col(r.price_chg) + '">' + this.pct(r.price_chg, 1) + '</span>'], ['Futures OI', r => this.pct(r.oi_chg, 1)], ['PCR', r => r.pcr === null ? '—' : r.pcr]]) + '</div>';
+        h += '<div class="card" style="padding:14px 16px;margin-top:14px"><div class="section-title" style="margin:0 0 4px">Unusual call buying (fresh call OI above the price)</div>'
+            + tbl(d.fno.calls, [['Stock', r => '<b>' + this.e(r.symbol) + '</b>', 'text-align:left'], ['Strike', r => r.top_call.strike], ['New call OI', r => Number(r.top_call.chg).toLocaleString('en-IN')], ['Total at strike', r => Number(r.top_call.oi).toLocaleString('en-IN')], ['Futures', r => '<span style="color:' + this.col(r.price_chg) + '">' + this.pct(r.price_chg, 1) + '</span>']]) + '</div>';
+        h += '<div class="card" style="padding:14px 16px;margin-top:14px"><div class="section-title" style="margin:0 0 4px">Delivery spikes (' + this.e(d.delivery.date || '—') + ')</div><div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px">Shares actually taken into demat at 2× or more their 20-day average, on an up day — genuine buying rather than intraday trading.</div>'
+            + tbl(d.delivery.rows, [['Stock', r => '<b>' + this.e(r.symbol) + '</b>', 'text-align:left'], ['Delivery vs 20-day avg', r => r.times + '×'], ['Delivered', r => r.deliv_pct + '%'], ['Price', r => '<span style="color:' + this.col(r.price_chg) + '">' + this.pct(r.price_chg, 1) + '</span>']]) + '</div>';
+        if (d.fno.short.length) h += '<div class="card" style="padding:14px 16px;margin-top:14px"><div class="section-title" style="margin:0 0 4px">Avoid going long: short buildup / long unwinding</div>' + tbl(d.fno.short, [['Stock', r => '<b>' + this.e(r.symbol) + '</b>', 'text-align:left'], ['Signal', r => lab(r.label), 'text-align:left'], ['Futures price', r => this.pct(r.price_chg, 1)], ['Futures OI', r => this.pct(r.oi_chg, 1)]]) + '</div>';
+        return h;
+    },
+    swOdds(d) {
+        const td = 'padding:8px 8px;border-bottom:1px solid rgba(15,23,42,0.06);font-size:13px;text-align:right';
+        const name = { breakout: '🚀 Tight-range breakout', ready: '🎯 Ready (once it breaks out)', leader: '🏆 Sector leader', gap: '⚡ Gap-up that held' };
+        let h = '<div class="card" style="padding:14px 16px"><div class="section-title" style="margin:0 0 4px">How each setup did over the last two years</div><div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:8px;line-height:1.5">Every time the setup appeared on a Nifty 500 stock, we checked the next 3 days: did it touch +5% before the stop? A setup with 35% wins and a 2:1 reward-to-risk is profitable over many trades even though most trades don\'t reach the target — <b>cutting losers at the stop is what makes it work</b>.</div>'
+            + '<table style="width:100%;border-collapse:collapse"><tr style="font-size:11px;color:var(--text-secondary)"><td style="' + td + ';text-align:left">Setup</td><td style="' + td + '">Past signals</td><td style="' + td + '">+5% before stop</td><td style="' + td + '">Stopped out</td><td style="' + td + '">Neither (3 days)</td><td style="' + td + '">Avg 3-day return</td></tr>';
+        ['breakout', 'ready', 'leader', 'gap'].forEach(k => {
+            const o = d.odds[k];
+            h += '<tr><td style="' + td + ';text-align:left;font-weight:700">' + name[k] + '</td>' + (o ? '<td style="' + td + '">' + Number(o.signals).toLocaleString('en-IN') + '</td><td style="' + td + ';font-weight:800;color:var(--green)">' + o.win_pct + '%</td><td style="' + td + ';color:var(--red)">' + o.stop_pct + '%</td><td style="' + td + '">' + (100 - o.win_pct - o.stop_pct) + '%</td><td style="' + td + ';color:' + this.col(o.avg_r3) + '">' + this.pct(o.avg_r3) + '</td>' : '<td colspan="5" style="' + td + ';color:var(--text-secondary)">not enough past signals yet</td>') + '</tr>';
+        });
+        return h + '</table></div><div style="font-size:11.5px;color:var(--text-secondary);margin-top:8px">The Scanner Track Record page will show how this page\'s own picks actually did, starting from today.</div>';
+    },
+    swPaper(sym) {
+        const all = [].concat(this._sw.picks, this._sw.breakouts, this._sw.ready, this._sw.leaders, this._sw.gaps), r = all.find(x => x.symbol === sym); if (!r) return;
+        const q = this.swQty(r);
+        try { localStorage.setItem('mw_paper_prefill', JSON.stringify({ at: Date.now(), seg: 'EQ', symbol: r.symbol, qty: q || 1, sl: r.stop, target: r.target, limit: r.buy_stop ? r.entry : null, product: 'CNC' })); } catch (e) {}
+        location.hash = '#paper';
+    },
+
     // ── System Health (admin) ──
     async renderHealth(container) {
         container.innerHTML = '<div style="margin-bottom:12px"><h2 style="margin:0 0 4px">🩺 System Health</h2><div style="color:var(--text-secondary);font-size:13.5px">Every background job: when it last worked, any error, and whether it is overdue. Failures are also sent to your Telegram once it is set up.</div></div><div id="hl-body"><div class="card" style="padding:30px;text-align:center"><span class="spinner"></span></div></div>';
