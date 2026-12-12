@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v96"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v97"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -321,6 +321,11 @@ def _start_background_readers():
         stock_of_day.ensure_started()              # Stock of the Day list at 9 AM
     except Exception as e:
         print(f"[StockOfDay] start failed: {e}")
+    try:
+        import eod
+        eod.ensure_started()                       # daily prices → swing scanner, track record, market mood
+    except Exception as e:
+        print(f"[EOD] start failed: {e}")
 
 
 @app.route("/api/version")
@@ -3764,6 +3769,64 @@ def api_orders_pdf():
     if not url:
         return jsonify({"error": "Invalid attachment name."}), 400
     return redirect(url, code=302)
+
+
+@app.route("/api/market-mood")
+def api_market_mood():
+    """Is this a market to buy stocks in? (trend, VIX, breadth, 52-week highs/lows)"""
+    import market_regime, eod
+    eod.ensure_started()
+    try:
+        return jsonify(market_regime.get())
+    except Exception as e:
+        return jsonify({"ready": False, "message": "Market mood unavailable: " + str(e)[:100]})
+
+
+@app.route("/api/track-record")
+def api_track_record():
+    """Admin: how each scanner's picks actually did (1/3/5/10 days, vs Nifty)."""
+    u, err = _require_admin()
+    if err:
+        return err
+    import track_record
+    src = request.args.get("source")
+    if src:
+        return jsonify(track_record.recent(src))
+    return jsonify(track_record.summary())
+
+
+@app.route("/api/track-record/evaluate", methods=["POST"])
+def api_track_record_eval():
+    u, err = _require_admin()
+    if err:
+        return err
+    import track_record
+    try:
+        return jsonify(track_record.evaluate())
+    except Exception as e:
+        return jsonify({"error": "Scoring failed: " + str(e)[:140]}), 500
+
+
+@app.route("/api/health")
+def api_health():
+    """Admin: every background job — last success, errors, overdue."""
+    u, err = _require_admin()
+    if err:
+        return err
+    import jobs
+    return jsonify(jobs.status())
+
+
+@app.route("/api/health/test-telegram", methods=["POST"])
+def api_health_tg():
+    u, err = _require_admin()
+    if err:
+        return err
+    import telegram_push
+    if not telegram_push.configured("admin"):
+        return jsonify({"ok": False, "message": "Telegram isn't set up: add TELEGRAM_BOT_TOKEN and TELEGRAM_ADMIN_CHAT_ID in Azure."})
+    ok = telegram_push._send(os.environ.get("TELEGRAM_ADMIN_CHAT_ID", "").strip(), "✅ Market Wisdom test message — alerts are working.")
+    return jsonify({"ok": ok, "message": "Sent — check Telegram." if ok else "Telegram refused the message; check the token and chat id."})
 
 
 @app.route("/api/stock-of-the-day")

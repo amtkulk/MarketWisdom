@@ -746,6 +746,11 @@ def refresh(force_ai=False, allow_ai=True):
         store["updated"] = now_ist().strftime("%d %b %Y, %I:%M %p")
         store["updated_ts"] = time.time()
         _save(store)
+        try:
+            import jobs
+            jobs.beat("ipo", bool(nt or nse or items), "%d IPOs" % len(items) if (nt or nse or items) else "no source answered: " + "; ".join((nt_err + nse_err)[:2]))
+        except Exception:
+            pass
         return store
     finally:
         _state["running"] = False

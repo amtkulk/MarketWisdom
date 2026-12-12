@@ -326,6 +326,34 @@ def save_screener_results(market, data):
         ''', (market, results_json, updated_at))
         conn.commit()
         conn.close()
+    _log_picks(market, data)
+
+
+def _log_picks(market, data):
+    """Scanner results feed the track record (logged in the background; never affects the save)."""
+    try:
+        if market in ("daytrader_daily", "daytrader_orb"):
+            import jobs
+            rows = (data or {}).get("results") if isinstance(data, dict) else None
+            jobs.beat("daytrader", True, "%s: %d picks" % (market.split("_")[1], len(rows or [])))
+    except Exception:
+        pass
+    try:
+        import track_record
+        if market not in track_record.TRACKED:
+            return
+        import threading
+        threading.Thread(target=lambda: _safe_record(market, data), daemon=True, name="pick-log").start()
+    except Exception:
+        pass
+
+
+def _safe_record(market, data):
+    try:
+        import track_record
+        track_record.record(market, data)
+    except Exception as e:
+        print(f"[TrackRecord] log {market}: {e}")
 
 
 def get_screener_results(market):

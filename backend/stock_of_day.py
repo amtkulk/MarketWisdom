@@ -119,11 +119,18 @@ def build(n=None):
         used.append({"key": key, "label": label, "status": "ok", "rows": total,
                      "day": day.isoformat() if day else None,
                      "when": when.strftime("%d %b, %I:%M %p") if when else (day.strftime("%d %b") if day else None)})
-    picks = [h for h in hits.values() if len(h["found"]) >= MIN_HITS]
+    # a weak market: fewer, stronger picks
+    try:
+        import market_regime
+        mood = market_regime.state()
+    except Exception:
+        mood = None
+    need, top = {"avoid": (3, 5), "careful": (2, 10)}.get(mood, (MIN_HITS, TOP_N))
+    picks = [h for h in hits.values() if len(h["found"]) >= need]
     picks.sort(key=lambda h: (-len(h["found"]), -h["strength"], h["symbol"]))
     total_found = len(picks)
     out_rows = []
-    for i, h in enumerate(picks[:TOP_N]):
+    for i, h in enumerate(picks[:top]):
         h.pop("_keys", None)
         h["rank"] = i + 1
         h["hits"] = len(h["found"])
@@ -133,14 +140,37 @@ def build(n=None):
     ok = [u for u in used if u["status"] == "ok"]
     doc = {"day": n.date().isoformat(), "built": n.strftime("%d %b %Y, %I:%M %p"), "rows": out_rows,
            "total_candidates": total_found, "sources": used, "sources_ok": len(ok), "sources_total": len(SOURCES),
-           "max_hits": max((r["hits"] for r in out_rows), default=0)}
+           "max_hits": max((r["hits"] for r in out_rows), default=0), "mood": mood, "min_hits": need, "top": top}
     try:
         from database import save_screener_results
         save_screener_results(STORE_KEY, doc)
     except Exception as e:
         print(f"[StockOfDay] save: {e}")
-    print(f"[StockOfDay] {len(out_rows)} picks from {len(ok)}/{len(SOURCES)} scanners ({total_found} found in 2+)")
+    print(f"[StockOfDay] {len(out_rows)} picks from {len(ok)}/{len(SOURCES)} scanners ({total_found} found in {need}+)")
+    try:
+        import jobs
+        jobs.beat("stock_of_day", len(ok) >= 3, "%d picks from %d/%d scanners" % (len(out_rows), len(ok), len(SOURCES))
+                  if len(ok) >= 3 else "only %d of %d scanners had usable results" % (len(ok), len(SOURCES)))
+    except Exception:
+        pass
+    _post_telegram(doc)
     return doc
+
+
+def _post_telegram(doc):
+    """Post the list to the Telegram channel (once a day, when configured)."""
+    try:
+        import telegram_push as tg
+        if not doc.get("rows") or not tg.configured("channel"):
+            return
+        lines = ["⭐ <b>Stock of the Day</b> · %s" % tg.esc(doc["built"]), "Stocks picked by the most of our scanners:", ""]
+        for r in doc["rows"][:10]:
+            lines.append("%d. <b>%s</b> — %d of %d scanners (%s)" % (r["rank"], tg.esc(r["symbol"]), r["hits"], doc["sources_total"],
+                                                                     tg.esc(", ".join(f["label"] for f in r["found"][:4]))))
+        lines += ["", "Not a buy recommendation — do your own checks. marketwisdom.co.in"]
+        tg.channel("\n".join(lines))
+    except Exception as e:
+        print(f"[StockOfDay] telegram: {e}")
 
 
 def _load():

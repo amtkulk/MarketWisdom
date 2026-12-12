@@ -498,6 +498,7 @@ def _loop():
         idle_due = time.time() - last_idle >= 300          # off-hours: tidy up (expire day orders) every 5 min
         if idle_due:
             last_idle = time.time()
+        errs = []
         for k in keys:
             _, email, seg = k.split(":")
             if not P.market_open(n, seg) and not idle_due:
@@ -505,7 +506,14 @@ def _loop():
             try:
                 process(email, seg, n=n)
             except Exception as e:
+                errs.append(str(e)[:100])
                 print(f"[Paper orders] {k}: {e}")
+        try:
+            import jobs
+            if P.market_open(n, "EQ"):
+                jobs.beat("paper_orders", not errs, errs[0] if errs else "%d accounts watched" % len(keys))
+        except Exception:
+            pass
         time.sleep(CHECK_EVERY)
 
 

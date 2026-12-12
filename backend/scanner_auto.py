@@ -139,6 +139,13 @@ def run_all(session=None, who="auto"):
             time.sleep(60)
         state["finished"] = now_ist().strftime("%d %b %Y %I:%M %p")
         _save(state)
+        try:
+            import jobs
+            bad = [m for m, r in state["results"].items() if not r["ok"]]
+            jobs.beat("scanner_auto", not bad, "%d scanners done" % len(state["results"]) if not bad
+                      else "failed: " + ", ".join(LABELS.get(m, m) for m in bad))
+        except Exception:
+            pass
         print(f"[ScannerAuto] done: " + ", ".join(f"{m}={'ok' if r['ok'] else 'FAILED'} ({r['secs']}s)"
                                                    for m, r in state["results"].items()))
         return True

@@ -163,6 +163,11 @@ def latest(download=None, now=None):
             parsed["fetched_at"] = now_ist().strftime("%d %b %Y %H:%M IST")
             _mem["data"] = parsed
             _save(parsed)
+            try:
+                import jobs
+                jobs.beat("fo_bhav", True, "file for " + str(parsed.get("trade_date")))
+            except Exception:
+                pass
             return parsed
         if data is None and old is not None:
             _mem["data"] = old

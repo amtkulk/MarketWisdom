@@ -282,10 +282,17 @@ def _loop():
                     for sym in SYMBOLS:
                         snapshot(sym)
                     _st["err"] = None
+                    import jobs
+                    jobs.beat("oi_writers", True)
                 _st["last"] = time.time()
         except Exception as e:
             _st["err"] = str(e)[:160]
             print(f"[OI writers] {e}")
+            try:
+                import jobs
+                jobs.beat("oi_writers", False, str(e)[:160])
+            except Exception:
+                pass
         time.sleep(EVERY)
 
 
