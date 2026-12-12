@@ -10,7 +10,32 @@ env:
   ACR_NAME: marketwisdomregistry
 
 jobs:
+  test:
+    # Every push runs the backend tests first; if any fails, nothing is deployed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install requirements
+        run: pip install -r backend/requirements.txt
+
+      - name: Check the JavaScript parses
+        run: for f in frontend/*.js; do node -e "new (require('vm').Script)(require('fs').readFileSync('$f','utf8'))" || exit 1; done
+
+      - name: Run tests
+        run: python tests/run_all.py
+
   build-and-deploy:
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -32,6 +57,21 @@ jobs:
           login-server: ${{ env.ACR_NAME }}.azurecr.io
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Minify JavaScript
+        # Smaller files = faster pages on phones. Only the copy that goes into the image is minified;
+        # if a file fails to minify (or the result doesn't parse) the original is kept.
+        run: |
+          cd frontend
+          for f in *.js; do
+            [ "$f" = "sw.js" ] && continue
+            if npx --yes terser@5 "$f" --compress --mangle --ecma 2020 -o "$f.min" \
+               && node -e "new (require('vm').Script)(require('fs').readFileSync('$f.min','utf8'))"; then
+              echo "$f: $(wc -c < "$f") -> $(wc -c < "$f.min") bytes"; mv "$f.min" "$f"
+            else
+              echo "kept $f as is"; rm -f "$f.min"
+            fi
+          done
 
       - name: Build and Push Docker Image
         run: |

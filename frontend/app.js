@@ -3,7 +3,25 @@
  */
 
 const app = {
-    VERSION: 'v98',
+    VERSION: 'v99',
+    MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
+    _scripts: {},
+    // Load a page's own script once, on first use.
+    need(file) {
+        if (this._scripts[file]) return this._scripts[file];
+        return this._scripts[file] = new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = file + '?v=' + String(this.VERSION).replace(/^v/, '');
+            s.onload = resolve;
+            s.onerror = () => { delete this._scripts[file]; reject(new Error('Could not load ' + file + ' — check your connection and try again.')); };
+            document.head.appendChild(s);
+        });
+    },
+    _lazy(container, seq, file, draw) {
+        container.innerHTML = '<div class="card" style="padding:40px;text-align:center"><div class="big-spinner"></div></div>';
+        this._pageReady = this.need(file).then(() => { if (this._navSeq === seq) draw(); })
+            .catch(e => { if (this._navSeq === seq) container.innerHTML = '<div class="card" style="padding:24px;color:var(--red)">' + e.message + '</div>'; });
+    },
     // Root bug fixed: _isSignedIn was checking window.Auth (always undefined for
     // top-level `const Auth`), so it always returned false. Same bug had broken
     // the auth header on watchlist calls. Both fixed → gate can safely be ON.
@@ -353,6 +371,8 @@ const app = {
             return;
         }
 
+        const seq = this._navSeq = (this._navSeq || 0) + 1;
+        this._pageReady = Promise.resolve();
         switch(route) {
             case 'home':
                 this.renderHome(container);
@@ -390,26 +410,27 @@ const app = {
             case 'wyckoff':
                 this.renderWyckoff(container);
                 break;
-            case 'paper':                        // separate page, code in paper.js
-                Paper.render(container);
+            // pages in their own files are downloaded only when opened
+            case 'paper':
+                this._lazy(container, seq, 'paper.js', () => Paper.render(container));
                 break;
-            case 'radar':                        // separate page, code in radar.js
-                Radar.render(container);
+            case 'radar':
+                this._lazy(container, seq, 'radar.js', () => Radar.render(container));
                 break;
-            case 'track':                        // insights.js
-                Insights.renderTrack(container);
+            case 'track':
+                this._lazy(container, seq, 'insights.js', () => Insights.renderTrack(container));
                 break;
             case 'swing':
-                Insights.renderSwing(container);
+                this._lazy(container, seq, 'insights.js', () => Insights.renderSwing(container));
                 break;
             case 'health':
-                Insights.renderHealth(container);
+                this._lazy(container, seq, 'insights.js', () => Insights.renderHealth(container));
                 break;
             case 'paper-admin':
-                Paper.render(container, 'ADMIN');
+                this._lazy(container, seq, 'paper.js', () => Paper.render(container, 'ADMIN'));
                 break;
-            case 'daytrader':                    // separate page, code in daytrader.js
-                DayTrader.render(container);
+            case 'daytrader':
+                this._lazy(container, seq, 'daytrader.js', () => DayTrader.render(container));
                 break;
             case 'multibagger':
                 this.renderMultibagger(container);
@@ -469,7 +490,8 @@ const app = {
             default:
                 this.renderHome(container);
         }
-        if (typeof Insights !== 'undefined') Insights.mood(container, route);   // market mood banner on scanner pages
+        if (this.MOOD_ROUTES.has(route))         // market mood banner on scanner pages (after the page itself is drawn)
+            Promise.all([this._pageReady, this.need('insights.js')]).then(() => { if (this._navSeq === seq) Insights.mood(container, route); }).catch(() => {});
         if (this.alerts) this.alerts.poll();     // surface ex-date alerts on every page
     },
 

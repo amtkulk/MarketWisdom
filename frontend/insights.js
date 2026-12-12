@@ -1,6 +1,5 @@
 // Market mood banner, Scanner Track Record and System Health pages.
 const Insights = {
-    MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _mood: null, _moodAt: 0,
 
     e(t) { return String(t === null || t === undefined ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); },
@@ -16,7 +15,7 @@ const Insights = {
 
     // ── market mood banner (top of scanner pages) ──
     async mood(container, route) {
-        if (!this.MOOD_ROUTES.has(route) || !container) return;
+        if (!container || (typeof app !== 'undefined' && app.MOOD_ROUTES && !app.MOOD_ROUTES.has(route))) return;
         const box = document.createElement('div'); box.id = 'mood-banner';
         container.prepend(box);
         try {

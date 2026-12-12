@@ -770,6 +770,35 @@ def _safe(fn, *a, **k):
         print(f"[IPO] refresh failed: {e}")
 
 
+def telegram_digest(n=None):
+    """Morning post to the Telegram channel: IPOs open today / opening today, with GMP and subscription."""
+    import telegram_push as tg
+    n = n or now_ist()
+    if not tg.configured("channel"):
+        return False
+    st = _load()
+    if st.get("tg_day") == n.date().isoformat():
+        return False
+    v = view(st)
+    rows = [x for x in v["items"] if x["status"] == "open" or (x["status"] == "upcoming" and x.get("open") == v["today"])]
+    if not rows:
+        return False
+    lines = ["🚀 <b>IPOs today</b> · %s" % n.strftime("%d %b"), ""]
+    for x in rows[:12]:
+        g = x.get("gmp")
+        gm = ("GMP ₹%s (%+.1f%%)" % (("%g" % g), x["gmp_pct"]) if g is not None and x.get("gmp_pct") is not None else "GMP n/a")
+        sb = x.get("subs") or {}
+        sub = (" · subscribed %.1f× (retail %.1f×)" % (sb["total"], sb.get("retail") or 0)) if sb.get("total") is not None else ""
+        when = "closes %s" % x.get("close") if x["status"] == "open" else "opens today"
+        lines.append("• <b>%s</b> (%s) — %s · %s%s" % (tg.esc(x["name"]), x.get("type") or "IPO", when, gm, sub))
+    lines += ["", "GMP is unofficial. Details: marketwisdom.co.in/#ipo"]
+    if tg.channel("\n".join(lines)):
+        st["tg_day"] = n.date().isoformat()
+        _save(st)
+        return True
+    return False
+
+
 def _loop():
     time.sleep(45)
     while True:
@@ -778,6 +807,8 @@ def _loop():
             st = _load()
             if time.time() - (st.get("updated_ts") or 0) >= REFRESH_EVERY - 30:
                 _safe(refresh)
+            if n.time() >= dt.time(9, 15):
+                _safe(telegram_digest)
         time.sleep(300)
 
 

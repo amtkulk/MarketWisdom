@@ -380,6 +380,7 @@ def process(email, seg, name="", n=None):
                 if live:
                     _finish(acc, live, "filled", what, fill_price=_fill_px(fill),
                             filled_at=_stamp(), order_id=(fill or {}).get("id"))
+                    _notify(email, live, what)
                     if live.get("oco"):
                         _cancel_ids(acc, [live["oco"]], "the other side (%s) filled" % ("stop-loss" if live["kind"] == "SL" else "target"))
                         done.add(live["oco"])
@@ -409,6 +410,20 @@ def _fill_px(rec):
         return rec["price"]
     legs = rec.get("legs") or []
     return legs[0].get("price") if len(legs) == 1 else None
+
+
+def _notify(email, o, what):
+    """Private Telegram message when an admin's own stop-loss / target / limit order fills."""
+    try:
+        import sys
+        app = sys.modules.get("app")
+        admins = getattr(app, "ADMIN_EMAILS", set()) if app else set()
+        if email.lower() not in {a.lower() for a in admins}:
+            return
+        import telegram_push as tg
+        tg.admin("📝 Paper Trading: %s %s — %s" % (tg.esc(o.get("label") or ""), o.get("kind", ""), tg.esc(what)))
+    except Exception:
+        pass
 
 
 def _execute(email, seg, o, px, q, name):
