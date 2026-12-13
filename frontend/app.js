@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v104',
+    VERSION: 'v105',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.
@@ -3770,7 +3770,7 @@ const app = {
 
     // ── Stock of the Day (Stock Overview page): stocks found by the most scanners, 9 AM – 11 PM ──
     async renderStockOfDay() {
-        const box = document.getElementById('sotd-box'); if (!box || !this._isAdmin()) return;
+        const box = document.getElementById('sotd-box'); if (!box) return;          // shown to everyone, not only admins
         const esc = t => String(t === null || t === undefined ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
         let d;
         try {

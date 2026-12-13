@@ -46,7 +46,9 @@ built = v["built"]; NOW[0] = dt.datetime(2026, 12, 15, 15, 0); assert S.view()["
 NOW[0] = dt.datetime(2026, 12, 15, 23, 0); v = S.view(); assert not v["show"] and "tomorrow" in v["message"]
 import app as A
 c = A.app.test_client()
-assert c.get("/api/stock-of-the-day").status_code in (401, 403)
+NOW[0] = dt.datetime(2026, 12, 15, 10, 0)
+r = c.get("/api/stock-of-the-day"); assert r.status_code == 200 and r.get_json()["show"] and r.get_json()["rows"]   # signed out: shown
+assert c.get("/api/stock-of-the-day?rebuild=1").status_code == 401                                               # rebuild: admins only
 A.current_user = lambda: {"email": "a@b.c", "name": "A", "is_admin": True}; A._session_user = A.current_user; A._has_consent = lambda e: True
 NOW[0] = dt.datetime(2026, 12, 15, 10, 0)
 j = c.get("/api/stock-of-the-day").get_json(); assert j["show"] and j["rows"], j
