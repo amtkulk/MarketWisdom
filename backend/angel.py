@@ -423,3 +423,25 @@ def contract(token, exch="NFO"):
     """Look a contract up by token (for orders sent from the page)."""
     m = load_master()
     return (m.get("mtok" if exch == "MCX" else "tok") or {}).get(str(token), (None, None))
+
+
+# ── historical candles ─────────────────────────────────────────────────────
+
+HIST = "/rest/secure/angelbroking/historical/v1/getCandleData"
+_hist_gap = {"at": 0.0}
+
+
+def candles(exch, token, interval, start, end):
+    """[[iso_time, open, high, low, close, volume], ...] from Angel's historical API.
+    interval: ONE_MINUTE (max ~30 days per call), FIVE_MINUTE, ONE_DAY ...  start/end: datetimes (IST)."""
+    wait = 0.4 - (time.time() - _hist_gap["at"])            # the API allows about 3 calls a second
+    if wait > 0:
+        time.sleep(wait)
+    _hist_gap["at"] = time.time()
+    d = _call(HIST, {"exchange": exch, "symboltoken": str(token), "interval": interval,
+                     "fromdate": start.strftime("%Y-%m-%d %H:%M"), "todate": end.strftime("%Y-%m-%d %H:%M")})
+    return d or []
+
+
+def vix_key():
+    return ("NSE", load_master()["idx"].get("INDIA VIX", "99926017"))

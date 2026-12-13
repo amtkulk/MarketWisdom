@@ -1,0 +1,496 @@
+"""SD2: intraday short strangle on Nifty, sized by twice the opening straddle.
+
+The rule (as specified by the site owner):
+  1. ATM strike = Nifty's opening price rounded to the nearest 50.
+  2. Straddle = ATM call + ATM put, priced at about 9:16 AM (the 9:16 one-minute candle close).
+  3. Distance = 2 × straddle, rounded down to the nearest 100 points (330 × 2 = 660 → 600).
+  4. Sell the call at ATM + distance and the put at ATM − distance, at about 9:20 AM (9:20 candle close).
+  5. Buy both back at 3:00 PM (price at 15:00). Intraday only. Nearest (weekly) expiry.
+
+Two records are kept:
+  * live    — real option prices from Angel One's one-minute candles, every trading day from now on
+              (and for recent days whose weekly contract is still trading)
+  * model   — the last year, estimated: Nifty's real one-minute prices and India VIX from Angel, with
+              option prices calculated by the Black-76 model (Angel keeps no history for expired
+              options). Far-away strikes usually trade a little richer than the model says, so treat
+              those numbers as a guide to how often and how badly the trade goes wrong, not exact rupees.
+"""
+import datetime as dt
+import math
+import os
+import threading
+import time
+
+STEP = 50
+ROUND = 100
+R = 0.065
+T_STRADDLE, T_ENTRY, T_EXIT = dt.time(9, 16), dt.time(9, 20), dt.time(15, 0)
+CHUNK_DAYS = 28
+_lock = threading.Lock()
+_state = {"bt_running": False, "bt_err": None, "started": False}
+
+
+def now_ist():
+    return dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)
+
+
+def _db():
+    import database
+    return database
+
+
+def _trading(d):
+    try:
+        import daytrader_core as core
+        return core.trading_day(d)[0]
+    except Exception:
+        return d.weekday() < 5
+
+
+def distance(straddle):
+    return max(ROUND, int(2 * straddle // ROUND) * ROUND)
+
+
+def atm(open_px):
+    return int(round(open_px / STEP) * STEP)
+
+
+def _lot():
+    try:
+        import angel
+        exps = angel.expiries("NIFTY")
+        ch = angel.chain_contracts("NIFTY", exps[0])
+        c = next(iter(next(iter(ch.values())).values()))
+        return int(c[5])
+    except Exception:
+        return 65
+
+
+def _charges(lot, entries, exits):
+    try:
+        import paper
+        return round(sum(paper.charges("FO", "NRML", "SELL", lot, px, "CE") for px in entries) +
+                     sum(paper.charges("FO", "NRML", "BUY", lot, px, "CE") for px in exits), 2)
+    except Exception:
+        return 0.0
+
+
+# ── candles ────────────────────────────────────────────────────────────────
+
+def _rows(c):
+    """Angel candles → {HH:MM: (o, h, l, c)} for one day."""
+    out = {}
+    for r in c or []:
+        ts = str(r[0])
+        out[ts[11:16]] = (float(r[1]), float(r[2]), float(r[3]), float(r[4]))
+    return out
+
+
+def _at_close(rows, t):
+    """Close of the one-minute candle starting at t (or the nearest earlier one)."""
+    k = t.strftime("%H:%M")
+    if k in rows:
+        return rows[k][3]
+    earlier = [x for x in rows if x <= k]
+    return rows[max(earlier)][3] if earlier else None
+
+
+def _exit_px(rows):
+    """Price at 3:00 PM: open of the 15:00 candle, else close of 14:59."""
+    if "15:00" in rows:
+        return rows["15:00"][0]
+    return _at_close(rows, dt.time(14, 59))
+
+
+def _day_candles(exch, token, d, start=dt.time(9, 15), end=dt.time(15, 1)):
+    import angel
+    return _rows(angel.candles(exch, token, "ONE_MINUTE", dt.datetime.combine(d, start), dt.datetime.combine(d, end)))
+
+
+def weekly_expiry_for(d, expiries=None):
+    """The nearest expiry on or after day d (from Angel's list when given, else the Tuesday rule)."""
+    if expiries:
+        later = [e for e in sorted(expiries) if e >= d.isoformat()]
+        if later:
+            return later[0]
+    wd = 1 if d >= dt.date(2025, 9, 1) else 3                    # Tuesday since Sep 2025, Thursday before
+    e = d + dt.timedelta(days=(wd - d.weekday()) % 7)
+    while not _trading(e):
+        e -= dt.timedelta(days=1)
+    if e < d:
+        e = d + dt.timedelta(days=7 + (wd - d.weekday()) % 7)
+        while not _trading(e):
+            e -= dt.timedelta(days=1)
+    return e.isoformat()
+
+
+# ── live record (real option prices) ──────────────────────────────────────
+
+def build_day(d, n=None):
+    """Real-price record for trading day d, as far as the clock allows. Returns the record."""
+    import angel
+    n = n or now_ist()
+    key = "sd2:" + d.isoformat()
+    db = _db()
+    rec, _ = db.get_screener_results(key)
+    rec = rec if isinstance(rec, dict) else {}
+    if rec.get("status") == "closed":
+        return rec
+    today = d == n.date()
+    t_now = n.time() if today else dt.time(23, 59)
+    if t_now < dt.time(9, 17):
+        return {"day": d.isoformat(), "status": "waiting", "message": "The trade is set up at 9:16–9:20 AM."}
+    sk = angel.spot_key("NIFTY")
+    if not rec.get("atm"):
+        idx = _day_candles(sk[0], sk[1], d, end=dt.time(9, 18))
+        if "09:15" not in idx:
+            return {"day": d.isoformat(), "status": "no_data", "message": "No Nifty prices for this day yet."}
+        open_px = idx["09:15"][0]
+        all_exp = angel.expiries("NIFTY")
+        exp = weekly_expiry_for(d, all_exp) if today else weekly_expiry_for(d)
+        if exp not in all_exp:
+            return {"day": d.isoformat(), "status": "no_data", "message": "The %s contract has expired; its prices are no longer available." % exp}
+        ch = angel.chain_contracts("NIFTY", exp)
+        k0 = atm(open_px)
+        if k0 not in ch or not ch[k0].get("CE") or not ch[k0].get("PE"):
+            return {"day": d.isoformat(), "status": "no_data", "message": "ATM %d not found for expiry %s." % (k0, exp)}
+        ce = _day_candles("NFO", ch[k0]["CE"][0], d, end=dt.time(9, 18))
+        pe = _day_candles("NFO", ch[k0]["PE"][0], d, end=dt.time(9, 18))
+        c916, p916 = _at_close(ce, T_STRADDLE), _at_close(pe, T_STRADDLE)
+        if not c916 or not p916:
+            return {"day": d.isoformat(), "status": "no_data", "message": "No ATM option prices at 9:16."}
+        straddle = c916 + p916
+        dist = distance(straddle)
+        kc, kp = k0 + dist, k0 - dist
+        strikes = sorted(ch)
+        kc = int(kc if kc in ch else min(strikes, key=lambda k: abs(k - kc)))
+        kp = int(kp if kp in ch else min(strikes, key=lambda k: abs(k - kp)))
+        rec = {"day": d.isoformat(), "expiry": exp, "open": round(open_px, 2), "atm": k0,
+               "atm_ce": round(c916, 2), "atm_pe": round(p916, 2), "straddle": round(straddle, 2), "width": round(2 * straddle, 2),
+               "dist": dist, "ce_strike": kc, "pe_strike": kp, "ce_token": str(ch[kc]["CE"][0]), "pe_token": str(ch[kp]["PE"][0]),
+               "ce_tsym": ch[kc]["CE"][1], "pe_tsym": ch[kp]["PE"][1], "lot": int(ch[kc]["CE"][5]), "status": "set"}
+        db.save_screener_results(key, rec)
+    if t_now < dt.time(9, 21):
+        return rec
+    if not rec.get("ce_entry"):
+        ce = _day_candles("NFO", rec["ce_token"], d, end=dt.time(9, 22))
+        pe = _day_candles("NFO", rec["pe_token"], d, end=dt.time(9, 22))
+        ce_e, pe_e = _at_close(ce, T_ENTRY), _at_close(pe, T_ENTRY)
+        if not ce_e or not pe_e:
+            rec["message"] = "Waiting for 9:20 prices of the sold options."
+            return rec
+        rec.update(ce_entry=round(ce_e, 2), pe_entry=round(pe_e, 2), credit=round(ce_e + pe_e, 2), status="open")
+        db.save_screener_results(key, rec)
+    if t_now < dt.time(15, 1):
+        try:
+            q = angel.quotes([("NFO", rec["ce_token"]), ("NFO", rec["pe_token"]), sk], max_age=20)
+            cl, pl = (q.get(("NFO", rec["ce_token"])) or {}).get("ltp"), (q.get(("NFO", rec["pe_token"])) or {}).get("ltp")
+            if cl is not None and pl is not None:
+                pts = rec["credit"] - (cl + pl)
+                rec["live"] = {"ce": cl, "pe": pl, "nifty": (q.get(sk) or {}).get("ltp"), "pts": round(pts, 2),
+                               "pnl": round(pts * rec["lot"]), "at": n.strftime("%I:%M %p")}
+        except Exception as e:
+            rec["live_err"] = str(e)[:100]
+        return rec
+    ce = _day_candles("NFO", rec["ce_token"], d, start=dt.time(9, 20))
+    pe = _day_candles("NFO", rec["pe_token"], d, start=dt.time(9, 20))
+    cx, px_ = _exit_px(ce), _exit_px(pe)
+    if cx is None or px_ is None:
+        rec["message"] = "Waiting for the 3:00 PM prices."
+        return rec
+    worst = 0.0
+    for m in sorted(set(ce) & set(pe)):
+        if "09:20" <= m <= "15:00":
+            worst = min(worst, rec["credit"] - (ce[m][1] + pe[m][1]))         # both at their highs that minute
+    idx = _day_candles(sk[0], sk[1], d, start=dt.time(9, 20))
+    hi = max((v[1] for k, v in idx.items() if k <= "15:00"), default=None)
+    lo = min((v[2] for k, v in idx.items() if k <= "15:00"), default=None)
+    pts = rec["credit"] - (cx + px_)
+    lot = rec["lot"]
+    ch = _charges(lot, [rec["ce_entry"], rec["pe_entry"]], [cx, px_])
+    rec.update(ce_exit=round(cx, 2), pe_exit=round(px_, 2), pts=round(pts, 2), pnl=round(pts * lot), charges=ch,
+               net=round(pts * lot - ch), worst_pts=round(worst, 2), worst=round(worst * lot),
+               breached=bool((hi and hi >= rec["ce_strike"]) or (lo and lo <= rec["pe_strike"])),
+               nifty_hi=hi, nifty_lo=lo, status="closed")
+    rec.pop("live", None)
+    db.save_screener_results(key, rec)
+    return rec
+
+
+def live_records(n=None, days=40):
+    """Today's record plus closed real records, newest first."""
+    n = n or now_ist()
+    out = []
+    d = n.date()
+    for _ in range(days):
+        if _trading(d):
+            rec, _ = _db().get_screener_results("sd2:" + d.isoformat())
+            if isinstance(rec, dict) and rec:
+                out.append(rec)
+        d -= dt.timedelta(days=1)
+    return out
+
+
+def backfill_recent(n=None):
+    """Real records for recent days whose weekly contract is still trading (Angel keeps their candles)."""
+    import angel
+    n = n or now_ist()
+    exps = angel.expiries("NIFTY")
+    if not exps:
+        return 0
+    made = 0
+    d = n.date() - dt.timedelta(days=1)
+    for _ in range(10):
+        if _trading(d) and weekly_expiry_for(d) in exps:
+            rec, _ = _db().get_screener_results("sd2:" + d.isoformat())
+            if not (isinstance(rec, dict) and rec.get("status") == "closed"):
+                try:
+                    if build_day(d, n).get("status") == "closed":
+                        made += 1
+                except Exception as e:
+                    print(f"[SD2] backfill {d}: {e}")
+        d -= dt.timedelta(days=1)
+    return made
+
+
+# ── model backtest (last year) ─────────────────────────────────────────────
+
+def _ncdf(x):
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+
+def b76(F, K, T, sig, typ):
+    df = math.exp(-R * T)
+    if T <= 0 or sig <= 0:
+        return df * max(F - K, 0.0) if typ == "CE" else df * max(K - F, 0.0)
+    s = sig * math.sqrt(T)
+    d1 = (math.log(F / K) + 0.5 * s * s) / s
+    d2 = d1 - s
+    return df * (F * _ncdf(d1) - K * _ncdf(d2)) if typ == "CE" else df * (K * _ncdf(-d2) - F * _ncdf(-d1))
+
+
+def _price(spot, K, when, expiry, vix, typ):
+    e = dt.datetime.combine(dt.date.fromisoformat(expiry), dt.time(15, 30))
+    T = max((e - when).total_seconds(), 60) / (365 * 86400)
+    return b76(spot * math.exp(R * T), K, T, vix / 100, typ)
+
+
+def _fetch_history(start, end):
+    """Per-day Nifty + VIX minute data, kept in the database: {date: {o, n916, n920, n1500, hi, lo, v916, v920, v1500}}."""
+    import angel
+    db = _db()
+    hist, _ = db.get_screener_results("sd2_hist")
+    hist = hist if isinstance(hist, dict) else {}
+    sk, vk = angel.spot_key("NIFTY"), angel.vix_key()
+    d = start
+    changed = False
+    while d <= end:
+        e = min(end, d + dt.timedelta(days=CHUNK_DAYS - 1))
+        days = [x for x in (d + dt.timedelta(days=i) for i in range((e - d).days + 1)) if _trading(x)]
+        if any(x.isoformat() not in hist for x in days):
+            nifty = angel.candles(sk[0], sk[1], "ONE_MINUTE", dt.datetime.combine(d, dt.time(9, 15)), dt.datetime.combine(e, dt.time(15, 30)))
+            vix = angel.candles(vk[0], vk[1], "ONE_MINUTE", dt.datetime.combine(d, dt.time(9, 15)), dt.datetime.combine(e, dt.time(15, 30)))
+            byday, vday = {}, {}
+            for r in nifty or []:
+                byday.setdefault(str(r[0])[:10], []).append(r)
+            for r in vix or []:
+                vday.setdefault(str(r[0])[:10], []).append(r)
+            for day in days:
+                k = day.isoformat()
+                rows, vrows = _rows(byday.get(k)), _rows(vday.get(k))
+                if "09:15" not in rows or not vrows:
+                    continue
+                trade = {m: v for m, v in rows.items() if "09:20" <= m <= "15:00"}
+                hist[k] = {"o": rows["09:15"][0], "n916": _at_close(rows, T_STRADDLE), "n920": _at_close(rows, T_ENTRY),
+                           "n1500": _exit_px(rows), "hi": max(v[1] for v in trade.values()) if trade else None,
+                           "lo": min(v[2] for v in trade.values()) if trade else None,
+                           "v916": _at_close(vrows, T_STRADDLE), "v920": _at_close(vrows, T_ENTRY), "v1500": _exit_px(vrows)}
+                changed = True
+        d = e + dt.timedelta(days=1)
+    if changed:
+        db.save_screener_results("sd2_hist", hist)
+    return hist
+
+
+def backtest(days=365, n=None):
+    """Replay the rule over the last year with model prices; save and return the summary."""
+    n = n or now_ist()
+    end = n.date() - dt.timedelta(days=1)
+    start = end - dt.timedelta(days=days)
+    hist = _fetch_history(start, end)
+    lot = _lot()
+    trades = []
+    for k in sorted(hist):
+        if k < start.isoformat() or k > end.isoformat():
+            continue
+        h = hist[k]
+        if not all(h.get(x) for x in ("o", "n916", "n920", "n1500", "v916", "v920", "v1500")):
+            continue
+        d = dt.date.fromisoformat(k)
+        exp = weekly_expiry_for(d)
+        k0 = atm(h["o"])
+        t916, t920, t1500 = (dt.datetime.combine(d, t) for t in (T_STRADDLE, T_ENTRY, T_EXIT))
+        straddle = _price(h["n916"], k0, t916, exp, h["v916"], "CE") + _price(h["n916"], k0, t916, exp, h["v916"], "PE")
+        dist = distance(straddle)
+        kc, kp = k0 + dist, k0 - dist
+        ce_e, pe_e = _price(h["n920"], kc, t920, exp, h["v920"], "CE"), _price(h["n920"], kp, t920, exp, h["v920"], "PE")
+        ce_x, pe_x = _price(h["n1500"], kc, t1500, exp, h["v1500"], "CE"), _price(h["n1500"], kp, t1500, exp, h["v1500"], "PE")
+        pts = (ce_e + pe_e) - (ce_x + pe_x)
+        worst = pts
+        if h.get("hi") and h.get("lo"):
+            mid = dt.datetime.combine(d, dt.time(12, 0))
+            vmax = max(h["v920"], h["v1500"])
+            for s in (h["hi"], h["lo"]):
+                worst = min(worst, (ce_e + pe_e) - (_price(s, kc, mid, exp, vmax, "CE") + _price(s, kp, mid, exp, vmax, "PE")))
+        ch = _charges(lot, [ce_e, pe_e], [ce_x, pe_x])
+        trades.append({"day": k, "expiry": exp, "dte": (dt.date.fromisoformat(exp) - d).days, "open": round(h["o"], 1), "atm": k0,
+                       "straddle": round(straddle, 1), "dist": dist, "ce_strike": kc, "pe_strike": kp,
+                       "credit": round(ce_e + pe_e, 2), "pts": round(pts, 2), "pnl": round(pts * lot), "net": round(pts * lot - ch),
+                       "worst": round(worst * lot), "breached": bool((h.get("hi") or 0) >= kc or (h.get("lo") or 1e9) <= kp),
+                       "move_pct": round((h["n1500"] / h["o"] - 1) * 100, 2), "range_pct": round(((h.get("hi") or 0) - (h.get("lo") or 0)) / h["o"] * 100, 2),
+                       "vix": round(h["v916"], 2)})
+    out = {"built": n.strftime("%d %b %Y, %I:%M %p"), "lot": lot, "summary": summarize(trades),
+           "months": monthly(trades), "trades": trades, "first": trades[0]["day"] if trades else None,
+           "last": trades[-1]["day"] if trades else None}
+    _db().save_screener_results("sd2_backtest", out)
+    return out
+
+
+def summarize(trades):
+    if not trades:
+        return None
+    net = [t["net"] for t in trades]
+    wins = [x for x in net if x > 0]
+    losses = [x for x in net if x <= 0]
+    eq, peak, dd = 0, 0, 0
+    for x in net:
+        eq += x
+        peak = max(peak, eq)
+        dd = min(dd, eq - peak)
+    return {"trades": len(trades), "win_pct": round(len(wins) / len(trades) * 100), "total": round(sum(net)),
+            "avg": round(sum(net) / len(net)), "avg_win": round(sum(wins) / len(wins)) if wins else 0,
+            "avg_loss": round(sum(losses) / len(losses)) if losses else 0, "best": max(net), "worst": min(net),
+            "max_dd": round(dd), "breach_days": sum(1 for t in trades if t["breached"]),
+            "worst_intraday": min(t["worst"] for t in trades), "avg_credit": round(sum(t["credit"] for t in trades) / len(trades), 2),
+            "avg_dist": round(sum(t["dist"] for t in trades) / len(trades))}
+
+
+def monthly(trades):
+    by = {}
+    for t in trades:
+        m = t["day"][:7]
+        b = by.setdefault(m, {"month": m, "trades": 0, "net": 0, "wins": 0, "worst": 0})
+        b["trades"] += 1
+        b["net"] += t["net"]
+        b["wins"] += t["net"] > 0
+        b["worst"] = min(b["worst"], t["net"])
+    return [dict(b, win_pct=round(b["wins"] / b["trades"] * 100)) for b in sorted(by.values(), key=lambda x: x["month"])]
+
+
+def get_backtest():
+    d, _ = _db().get_screener_results("sd2_backtest")
+    return d
+
+
+def run_backtest_bg():
+    if _state["bt_running"]:
+        return False
+
+    def go():
+        _state["bt_running"] = True
+        _state["bt_err"] = None
+        try:
+            backtest()
+        except Exception as e:
+            _state["bt_err"] = str(e)[:200]
+            print(f"[SD2] backtest: {e}")
+        finally:
+            _state["bt_running"] = False
+    threading.Thread(target=go, daemon=True, name="sd2-backtest").start()
+    return True
+
+
+def view():
+    """Everything the Nifty page needs: today, recent real trades, the model year."""
+    import angel
+    n = now_ist()
+    out = {"now": n.strftime("%d %b %Y, %I:%M %p"), "rule": {"round": ROUND, "straddle_at": "9:16 AM", "entry_at": "9:20 AM", "exit_at": "3:00 PM"}}
+    if not angel.configured():
+        out["error"] = "Angel One isn't connected, so live option prices aren't available."
+        return out
+    today = n.date()
+    if _trading(today):
+        with _lock:
+            try:
+                out["today"] = build_day(today, n)
+            except Exception as e:
+                out["today"] = {"day": today.isoformat(), "status": "error", "message": str(e)[:160]}
+    else:
+        out["today"] = {"day": today.isoformat(), "status": "holiday", "message": "No trading today."}
+    try:
+        if not getattr(view, "_backfilled", None) == today.isoformat():
+            view._backfilled = today.isoformat()
+            threading.Thread(target=lambda: _safe(backfill_recent), daemon=True).start()
+    except Exception:
+        pass
+    out["real"] = [r for r in live_records(n) if r.get("status") == "closed"]
+    out["real_summary"] = summarize([dict(r, credit=r.get("credit", 0)) for r in reversed(out["real"])]) if out["real"] else None
+    bt = get_backtest()
+    stale = not bt or bt.get("last", "") < (today - dt.timedelta(days=7)).isoformat()
+    if stale and not _state["bt_running"]:
+        run_backtest_bg()
+    out["model"] = bt
+    out["model_running"] = _state["bt_running"]
+    out["model_error"] = _state["bt_err"]
+    return out
+
+
+def _safe(fn):
+    try:
+        return fn()
+    except Exception as e:
+        print(f"[SD2] {e}")
+
+
+def _beat(ok, note):
+    try:
+        import jobs
+        jobs.beat("sd2", ok, note)
+    except Exception:
+        pass
+
+
+def _loop():
+    """Record today's trade without anyone opening the page: after 9:21 AM and after 3:01 PM."""
+    time.sleep(90)
+    while True:
+        try:
+            import angel
+            n = now_ist()
+            if angel.configured() and _trading(n.date()) and dt.time(9, 21) <= n.time() <= dt.time(23, 0):
+                rec, _ = _db().get_screener_results("sd2:" + n.date().isoformat())
+                st = (rec or {}).get("status") if isinstance(rec, dict) else None
+                want = "closed" if n.time() >= dt.time(15, 1) else "open"
+                if st != "closed" and st != want:
+                    with _lock:
+                        r = build_day(n.date(), n)
+                    if r.get("status") in ("open", "closed"):
+                        _beat(True, "%s · sell %s CE / %s PE%s" % (r["status"], r.get("ce_strike"), r.get("pe_strike"),
+                                                                  (" · P&L ₹%s" % r.get("net")) if r.get("status") == "closed" else ""))
+                    elif n.time() >= dt.time(9, 40):
+                        _beat(False, r.get("message") or r.get("status"))
+            if n.weekday() == 5 and 8 <= n.hour < 9 and not _state["bt_running"]:     # Saturday: add the week to the model year
+                bt = get_backtest()
+                if not bt or bt.get("built", "")[:11] != n.strftime("%d %b %Y"):
+                    run_backtest_bg()
+        except Exception as e:
+            print(f"[SD2] {e}")
+            _beat(False, str(e)[:120])
+        time.sleep(120)
+
+
+def ensure_started():
+    if _state["started"] or os.environ.get("MW_NO_POLLERS") == "1":
+        return
+    _state["started"] = True
+    threading.Thread(target=_loop, daemon=True, name="sd2").start()

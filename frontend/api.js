@@ -315,6 +315,19 @@ const api = {
         return data;
     },
 
+    async fetchSd2() {
+        const res = await fetch(`${API_BASE_URL}/nifty/sd2`, { cache: 'no-store', headers: this._authH() });
+        let data;
+        try { data = await res.json(); } catch(e) { throw new Error(`Server error (Status: ${res.status}).`); }
+        if (!res.ok) throw new Error(data.message || data.error || 'Failed to load SD2');
+        return data;
+    },
+
+    async rebuildSd2Backtest() {
+        const res = await fetch(`${API_BASE_URL}/nifty/sd2/backtest`, { method: 'POST', headers: this._authH() });
+        return res.json();
+    },
+
     async fetchOiStrikes(expiry, days) {
         const res = await fetch(`${API_BASE_URL}/nifty/oi-strikes?expiry=${encodeURIComponent(expiry || 'weekly')}&days=${days || 4}`, { cache: 'no-store' });
         let data;

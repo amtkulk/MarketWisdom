@@ -1,0 +1,158 @@
+"""SD2 strangle: rule arithmetic, the live day record (waiting → set → open → closed) and the model year."""
+import sys, os, types, math, datetime as dt
+sys.path.insert(0, "/home/claude/marketwisdom/backend")
+os.makedirs("/home/claude/mwtest/runs/sd2", exist_ok=True)
+os.chdir("/home/claude/mwtest/runs/sd2")
+for f in os.listdir("."):
+    if f.endswith(".db"): os.remove(f)
+os.environ.update(MW_NO_POLLERS="1")
+for name in ("yfinance", "google.genai", "pymongo", "mplfinance"):
+    sys.modules.setdefault(name, types.ModuleType(name))
+sys.modules["google.genai"].types = types.SimpleNamespace()
+import database; database.init_db()
+import angel, sd2
+
+# ── rule arithmetic ──
+assert sd2.distance(330) == 600, sd2.distance(330)          # the owner's example: 150 + 180 → 660 → 600
+assert sd2.distance(349.9) == 600 and sd2.distance(350) == 700 and sd2.distance(20) == 100
+assert sd2.atm(25912) == 25900 and sd2.atm(25930) == 25950
+# Black-76 put-call parity
+F, K, T = 26000.0, 25800.0, 5 / 365
+c, p = sd2.b76(F, K, T, 0.13, "CE"), sd2.b76(F, K, T, 0.13, "PE")
+assert abs((c - p) - math.exp(-sd2.R * T) * (F - K)) < 1e-6
+assert sd2.weekly_expiry_for(dt.date(2026, 12, 10)) == "2026-12-15"          # Thu → next Tue
+assert sd2.weekly_expiry_for(dt.date(2026, 12, 15)) == "2026-12-15"          # expiry day itself
+assert sd2.weekly_expiry_for(dt.date(2025, 6, 10)) == "2025-06-12"           # Thursday expiries before Sep 2025
+
+# ── fake Angel: Nifty, VIX and one weekly chain ──
+DAY = dt.date(2026, 12, 10)
+EXP = "2026-12-15"
+fo = {"NIFTY": []}
+n = 0
+for k in range(24500, 27501, 50):
+    for t in ("CE", "PE"):
+        n += 1
+        fo["NIFTY"].append((str(300000 + n), "NIFTY%d%s" % (k, t), t, EXP, float(k), 65, 0.05, "IDX"))
+angel._master.update(date="x", eq={}, idx={"NIFTY 50": "99926000", "INDIA VIX": "99926017"}, fo=fo, mcx={},
+                     tok=angel._tok_index(fo), mtok={}, loaded_at="t", error=None)
+angel.load_master = lambda force=False: angel._master
+angel.configured = lambda: True
+
+
+def nifty_at(d, hm):
+    """A gentle intraday path: opens 25912 on DAY, drifts +0.3% by 3 PM."""
+    base = 25912.0 + (d - DAY).days * 7
+    mins = (hm.hour - 9) * 60 + hm.minute - 15
+    return base * (1 + 0.003 * mins / 345 + 0.0008 * math.sin(mins / 25))
+
+
+def opt_px(c, d, hm):
+    s = nifty_at(d, hm)
+    when = dt.datetime.combine(d, hm)
+    return round(sd2._price(s, c[4], when, c[3], 13.0, c[2]), 2)
+
+
+calls = []
+
+
+def candles(exch, token, interval, start, end):
+    calls.append((exch, token, start, end))
+    out = []
+    d = start.date()
+    while d <= end.date():
+        if d.weekday() < 5:
+            t = dt.datetime.combine(d, dt.time(9, 15))
+            while t <= dt.datetime.combine(d, dt.time(15, 29)):
+                if start <= t <= end:
+                    hm = t.time()
+                    if token == "99926000":
+                        v = nifty_at(d, hm)
+                    elif token == "99926017":
+                        v = 13.0 + 0.5 * math.sin(d.toordinal())
+                    else:
+                        _, c = angel.contract(token)
+                        v = opt_px(c, d, hm)
+                    if token == "99926000" and hm == dt.time(9, 15):
+                        o = 25912.0 + (d - DAY).days * 7
+                    else:
+                        o = v
+                    out.append([t.strftime("%Y-%m-%dT%H:%M:00+05:30"), o, v * 1.0005, v * 0.9995, v, 0])
+                t += dt.timedelta(minutes=1)
+        d += dt.timedelta(days=1)
+    return out
+
+
+angel.candles = candles
+LIVE = {}
+
+
+def quotes(keys, max_age=3.0):
+    out = {}
+    for ex, tok in keys:
+        if tok == "99926000":
+            out[(ex, tok)] = {"ltp": nifty_at(DAY, dt.time(11, 0))}
+        else:
+            _, c = angel.contract(tok)
+            out[(ex, tok)] = {"ltp": opt_px(c, DAY, dt.time(11, 0))}
+    return out
+
+
+angel.quotes = quotes
+at = lambda h, m: dt.datetime.combine(DAY, dt.time(h, m))
+
+r = sd2.build_day(DAY, at(9, 10))
+assert r["status"] == "waiting", r
+r = sd2.build_day(DAY, at(9, 18))
+assert r["status"] == "set" and r["atm"] == 25900, r
+c916 = opt_px(angel.chain_contracts("NIFTY", EXP)[25900]["CE"], DAY, dt.time(9, 16))
+p916 = opt_px(angel.chain_contracts("NIFTY", EXP)[25900]["PE"], DAY, dt.time(9, 16))
+assert abs(r["straddle"] - (c916 + p916)) < 0.02, (r["straddle"], c916, p916)
+assert r["dist"] == sd2.distance(c916 + p916)
+assert r["ce_strike"] == 25900 + r["dist"] and r["pe_strike"] == 25900 - r["dist"], r
+assert isinstance(r["ce_strike"], int)
+r = sd2.build_day(DAY, at(11, 0))
+assert r["status"] == "open" and r["credit"] > 0 and "live" in r, r
+assert abs(r["live"]["pnl"] - round(r["live"]["pts"] * 65)) <= 1
+saved, _ = database.get_screener_results("sd2:" + DAY.isoformat())
+assert saved["status"] == "open" and "live" not in saved
+r = sd2.build_day(DAY, at(15, 10))
+assert r["status"] == "closed", r
+ce_x = opt_px(angel.chain_contracts("NIFTY", EXP)[r["ce_strike"]]["CE"], DAY, dt.time(15, 0))
+assert abs(r["ce_exit"] - ce_x) < 0.02, (r["ce_exit"], ce_x)
+assert abs(r["pnl"] - round((r["credit"] - r["ce_exit"] - r["pe_exit"]) * 65)) <= 1
+assert r["charges"] > 0 and r["net"] < r["pnl"]
+assert r["worst"] <= 0 and r["breached"] is False
+ncalls = len(calls)
+assert sd2.build_day(DAY, at(16, 0))["status"] == "closed" and len(calls) == ncalls       # closed days aren't refetched
+print("live day:", {k: r[k] for k in ("atm", "straddle", "dist", "ce_strike", "pe_strike", "credit", "pts", "net")})
+
+# ── live records + view ──
+sd2.now_ist = lambda: at(15, 10)
+sd2._trading = lambda d: d.weekday() < 5
+made = sd2.backfill_recent(at(15, 10))                 # only 9 Dec traded the 15 Dec contract (7–8 Dec used 8 Dec's)
+assert made == 1, made
+sd2.view._backfilled = DAY.isoformat()
+calls.clear()
+v = sd2.view()                                          # no model yet → starts building the year in the background
+assert v["today"]["status"] == "closed" and len(v["real"]) == 2 and v["real_summary"]["trades"] == 2, v.keys()
+assert [x["day"] for x in v["real"]] == ["2026-12-10", "2026-12-09"]
+assert v["model"] is None and v["model_running"] is True
+import time
+t0 = time.time()
+while sd2._state["bt_running"] and time.time() - t0 < 120:
+    time.sleep(0.2)
+assert not sd2._state["bt_running"] and sd2._state["bt_err"] is None, sd2._state
+assert len(calls) <= 2 * (366 // sd2.CHUNK_DAYS + 2), len(calls)          # 28-day chunks, Nifty + VIX
+bt = sd2.view()["model"]
+s = bt["summary"]
+assert s and 240 <= s["trades"] <= 262, s
+assert all(t["dist"] % 100 == 0 and t["ce_strike"] - t["atm"] == t["dist"] for t in bt["trades"])
+assert sum(m["trades"] for m in bt["months"]) == s["trades"] and len(bt["months"]) in (12, 13)
+assert abs(sum(t["net"] for t in bt["trades"]) - s["total"]) <= 1
+assert any(t["dte"] == 0 for t in bt["trades"])
+calls.clear()
+bt90 = sd2.backtest(days=90, n=at(18, 0))
+assert len(calls) == 0, len(calls)                     # history is kept in the database
+assert 55 <= bt90["summary"]["trades"] <= 66
+print("model:", s)
+print("SD2 OK")

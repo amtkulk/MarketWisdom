@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v101',
+    VERSION: 'v102',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.
@@ -4981,6 +4981,7 @@ const app = {
                     <div style="color:var(--text-secondary);font-size:12px;margin-top:8px">Downloading PCR, FII Data & Chart...</div>
                  </div>
             </div>
+            <div id="sd2-box" style="margin-top:16px"></div>
         `;
 
         const load = async () => {
@@ -5016,83 +5017,7 @@ const app = {
                     html += Components.StatCard('DMA Signal', c.above_200dma ? 'Above (Bullish)' : 'Below (Bearish)', dmaCol);
                     html += '</div></div>';
 
-                    // ── Gyaan (Gann Square-of-9) Levels — anchored to TODAY'S OPEN ──
-                    // Classic intraday Gann: fix the levels at the day's opening price
-                    // and use them as support/resistance through the session. Fixed
-                    // ladder: level(k) = k² if k odd, k²+1 if k even (1,5,9,17,25,37…).
-                    const gann = (price, n=3) => {
-                        if (!price) return null;
-                        const lv = [];
-                        for (let k=1; k<=1200; k++) {
-                            const v = (k % 2 === 1) ? k*k : k*k + 1;
-                            lv.push(v);
-                            if (v > price * 1.3 && lv.length > 10) break;
-                        }
-                        return { below: lv.filter(x => x < price).slice(-n),
-                                 above: lv.filter(x => x > price).slice(0, n) };
-                    };
-                    // Today's opening price comes from the server's "session" (Angel One's NSE feed,
-                    // or Yahoo's bar for today). Before 9:15 AM there is no open yet: the levels
-                    // are shown from the last close, marked provisional, and switch at the open.
-                    const sess = c.session || null;
-                    const ohlc = (c.ohlcv && c.ohlcv.length) ? c.ohlcv[c.ohlcv.length - 1] : null;
-                    const provisional = !(sess && sess.open);
-                    const openPx = !provisional ? sess.open : (ohlc && ohlc.close) || c.current_price;
-                    const g = gann(openPx, 3);
-                    if (g && (g.above.length || g.below.length)) {
-                        const dist = (l) => { const d = l - openPx; return { pts: Math.round(d), pct: (d/openPx*100).toFixed(2) }; };
-                        const cur = provisional ? null : (sess.ltp || c.current_price);
-                        const curVsOpen = cur ? (cur - openPx) : null;
-                        const dayHi = provisional ? null : (sess.high || cur), dayLo = provisional ? null : (sess.low || cur);
-                        const fmtDay = (iso) => { const p = String(iso || '').split('-').map(Number); return p.length === 3 ? new Date(p[0], p[1]-1, p[2]).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }) : ''; };
-                        html += '<div class="card" style="border-top:3px solid #9333ea">';
-                        html += '<div class="section-title" style="color:#9333ea">🧘 Gyaan Levels — Gann Square of 9 (from today’s open)</div>';
-                        html += '<div style="font-size:11px;color:var(--text-secondary);margin:-6px 0 12px">Levels are fixed from <b>today’s opening price</b> and used as support/resistance through the session. 3 above (resistance) · 3 below (support). A decisive move above a resistance / below a support often continues to the next level.</div>';
-                        if (provisional) html += '<div style="font-size:12px;font-weight:700;color:#a16207;background:rgba(217,119,6,0.08);border-radius:8px;padding:8px 10px;margin-bottom:12px">⏳ The market hasn’t opened yet today. These levels are a preview from the last close ('+fmtDay(ohlc && ohlc.date)+'); they are rebuilt from today’s open after 9:15 AM.</div>';
-                        // Open vs current summary strip
-                        if (cur) {
-                            const col = curVsOpen >= 0 ? 'var(--green)' : 'var(--red)';
-                            const sign = curVsOpen >= 0 ? '+' : '';
-                            html += '<div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:12px;font-size:12.5px">'
-                                 + '<span style="color:var(--text-secondary)">Open: <b style="color:var(--text-primary)">'+Number(openPx).toLocaleString('en-IN')+'</b></span>'
-                                 + '<span style="color:var(--text-secondary)">Now: <b style="color:var(--text-primary)">'+Number(cur).toLocaleString('en-IN')+'</b> <span style="color:'+col+';font-weight:700">('+sign+Math.round(curVsOpen)+' / '+sign+(curVsOpen/openPx*100).toFixed(2)+'%)</span></span>'
-                                 + '</div>';
-                        }
-                        html += '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">';
-                        html += '<thead><tr style="text-align:left">'
-                             + '<th style="padding:8px 12px;color:var(--text-secondary)">Zone</th>'
-                             + '<th style="padding:8px 12px;text-align:right;color:var(--text-secondary)">Gyaan Level</th>'
-                             + '<th style="padding:8px 12px;text-align:right;color:var(--text-secondary)">'+(provisional ? 'From close' : 'From Open')+'</th>'
-                             + '<th style="padding:8px 12px;text-align:right;color:var(--text-secondary)">%</th></tr></thead><tbody>';
-                        g.above.slice().reverse().forEach((l, i) => {
-                            const rnk = g.above.length - i;
-                            const d = dist(l);
-                            const hit = (dayHi && dayHi >= l) ? ' <span title="the day’s high has reached this level" style="font-size:10px">✓</span>' : '';
-                            html += '<tr style="border-top:1px solid rgba(15,23,42,0.06)">'
-                                 + '<td style="padding:9px 12px;font-weight:700;color:var(--red)">R'+rnk+' · Resistance</td>'
-                                 + '<td style="padding:9px 12px;text-align:right;font-weight:800;color:var(--text-primary)">'+l.toLocaleString('en-IN')+hit+'</td>'
-                                 + '<td style="padding:9px 12px;text-align:right;color:var(--red)">+'+d.pts+'</td>'
-                                 + '<td style="padding:9px 12px;text-align:right;color:var(--red)">+'+d.pct+'%</td></tr>';
-                        });
-                        html += '<tr style="background:rgba(147,51,234,0.08)">'
-                             + '<td style="padding:11px 12px;font-weight:800;color:#9333ea">● '+(provisional ? 'Last close (preview)' : 'Today’s Open')+'</td>'
-                             + '<td style="padding:11px 12px;text-align:right;font-weight:800;color:#9333ea">'+Number(openPx).toLocaleString('en-IN')+'</td>'
-                             + '<td style="padding:11px 12px;text-align:right;color:var(--text-secondary)">0</td>'
-                             + '<td style="padding:11px 12px;text-align:right;color:var(--text-secondary)">—</td></tr>';
-                        g.below.slice().reverse().forEach((l, i) => {
-                            const rnk = i + 1;
-                            const d = dist(l);
-                            const hit = (dayLo && dayLo <= l) ? ' <span title="the day’s low has reached this level" style="font-size:10px">✓</span>' : '';
-                            html += '<tr style="border-top:1px solid rgba(15,23,42,0.06)">'
-                                 + '<td style="padding:9px 12px;font-weight:700;color:var(--green)">S'+rnk+' · Support</td>'
-                                 + '<td style="padding:9px 12px;text-align:right;font-weight:800;color:var(--text-primary)">'+l.toLocaleString('en-IN')+hit+'</td>'
-                                 + '<td style="padding:9px 12px;text-align:right;color:var(--green)">'+d.pts+'</td>'
-                                 + '<td style="padding:9px 12px;text-align:right;color:var(--green)">'+d.pct+'%</td></tr>';
-                        });
-                        html += '</tbody></table></div>';
-                        html += '<div style="font-size:10.5px;color:var(--text-secondary);margin-top:10px;font-style:italic">Gann Square-of-9 levels (45° cross) fixed from today’s open'+(sess && sess.source ? ' ('+sess.source+')' : '')+'. A ✓ means the day’s high/low has already reached that level. A mechanical support/resistance aid — not investment advice.</div>';
-                        html += '</div>';
-                    }
+                    // (Gyaan levels removed for now — kept in git history, v101)
                 }
 
                 // Chart Canvas
@@ -5313,10 +5238,149 @@ const app = {
             load();
             this.renderOiWriters();
             this.renderOiStrikes();
+            this.renderSd2();
         });
         load();
         this.renderOiWriters();
         this.renderOiStrikes();                     // its own section: loads independently of the rest of the page
+        this.renderSd2();
+    },
+
+    // ── SD2: intraday short strangle at twice the opening straddle (bottom of the Nifty page) ──
+    renderSd2() {
+        const box = document.getElementById('sd2-box'); if (!box) return;
+        const st = this._sd2 = this._sd2 || { data: null, showDays: false };
+        const n0 = v => v === null || v === undefined ? '—' : Number(v).toLocaleString('en-IN', { maximumFractionDigits: 0 });
+        const n2 = v => v === null || v === undefined ? '—' : Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const rs = v => v === null || v === undefined ? '—' : (v < 0 ? '−' : '') + '₹' + Math.abs(Math.round(v)).toLocaleString('en-IN');
+        const pc = v => v > 0 ? 'var(--green)' : v < 0 ? 'var(--red)' : 'var(--text-secondary)';
+        const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+        const dS = iso => { if (!iso) return ''; const p = iso.split('-'); return (+p[2]) + ' ' + MON[+p[1] - 1] + (p[0] ? ' ' + p[0].slice(2) : ''); };
+        const mS = ym => { const p = ym.split('-'); return MON[+p[1] - 1] + ' ' + p[0].slice(2); };
+        const th = 'padding:8px 10px;text-align:left;font-size:11.5px;color:var(--text-secondary);font-weight:700;border-bottom:1px solid var(--border-color);white-space:nowrap';
+        const td = 'padding:8px 10px;font-size:13px;border-bottom:1px solid var(--border-color);white-space:nowrap';
+        const tile = (lab, val, col, sub) => '<div style="flex:1 1 120px;min-width:110px;background:var(--bg-secondary,rgba(0,0,0,.03));border:1px solid var(--border-color);border-radius:10px;padding:10px 12px"><div style="font-size:11px;color:var(--text-secondary);font-weight:600">' + lab + '</div><div style="font-size:17px;font-weight:800;margin-top:2px;color:' + (col || 'var(--text-primary)') + '">' + val + '</div>' + (sub ? '<div style="font-size:10.5px;color:var(--text-secondary);margin-top:1px">' + sub + '</div>' : '') + '</div>';
+        const isAdmin = this._isAdmin();
+
+        const todayHtml = (t) => {
+            if (!t) return '';
+            const chip = { waiting: ['⏳ Waiting for 9:16 AM', '#64748b'], set: ['📐 Strikes set — selling at 9:20 AM', '#2563eb'], open: ['🟢 Trade open — exit 3:00 PM', '#16a34a'],
+                           closed: ['✅ Closed at 3:00 PM', '#7c3aed'], holiday: ['Market holiday', '#64748b'], no_data: ['No data yet', '#b45309'], error: ['Error', '#dc2626'] }[t.status] || [t.status, '#64748b'];
+            let h = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:14px 0 8px">'
+                + '<div style="font-weight:800;font-size:14.5px">Today' + (t.day ? ' · ' + dS(t.day) : '') + (t.expiry ? ' <span style="font-weight:600;font-size:12px;color:var(--text-secondary)">· expiry ' + dS(t.expiry) + (t.lot ? ' · lot ' + t.lot : '') + '</span>' : '') + '</div>'
+                + '<span style="background:' + chip[1] + '1a;color:' + chip[1] + ';font-weight:700;font-size:12px;padding:4px 10px;border-radius:14px">' + chip[0] + '</span></div>';
+            if (!t.atm) return h + '<div style="padding:14px;color:var(--text-secondary);font-size:13px">' + (t.message || 'Nothing to show yet.') + '</div>';
+            const row = (step, time, val, note, strong) => '<tr><td style="' + td + ';font-weight:' + (strong ? 800 : 600) + '">' + step + '</td><td style="' + td + ';color:var(--text-secondary)">' + time + '</td><td style="' + td + ';text-align:right;font-weight:' + (strong ? 800 : 600) + '">' + val + '</td><td style="' + td + ';color:var(--text-secondary);font-size:12px;white-space:normal">' + (note || '') + '</td></tr>';
+            h += '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><thead><tr><th style="' + th + '">Step</th><th style="' + th + '">Time</th><th style="' + th + ';text-align:right">Value</th><th style="' + th + '">Note</th></tr></thead><tbody>';
+            h += row('Nifty open', '9:15 AM', n2(t.open), 'ATM strike = ' + n0(t.atm));
+            h += row(n0(t.atm) + ' CE', '9:16 AM', n2(t.atm_ce), '');
+            h += row(n0(t.atm) + ' PE', '9:16 AM', n2(t.atm_pe), '');
+            h += row('Straddle (CE + PE)', '', n2(t.straddle), '');
+            h += row('× 2', '', n2(t.width), 'rounded down to 100 → <b>' + n0(t.dist) + ' points</b>');
+            h += row('<span style="color:var(--red)">SELL</span> ' + n0(t.ce_strike) + ' CE', '9:20 AM', t.ce_entry ? n2(t.ce_entry) : '—', n0(t.atm) + ' + ' + n0(t.dist), true);
+            h += row('<span style="color:var(--red)">SELL</span> ' + n0(t.pe_strike) + ' PE', '9:20 AM', t.pe_entry ? n2(t.pe_entry) : '—', n0(t.atm) + ' − ' + n0(t.dist), true);
+            if (t.credit) h += row('Premium collected', '', n2(t.credit) + ' pts', rs(t.credit * (t.lot || 65)) + ' per lot');
+            if (t.live) {
+                h += row('Now (' + t.live.at + ')', '', n2(t.live.ce) + ' + ' + n2(t.live.pe), 'Nifty ' + n2(t.live.nifty));
+                h += row('Live P&L', '', '<span style="color:' + pc(t.live.pnl) + '">' + rs(t.live.pnl) + '</span>', n2(t.live.pts) + ' pts × lot, before charges', true);
+            }
+            if (t.status === 'closed') {
+                h += row('BUY back both', '3:00 PM', n2(t.ce_exit) + ' + ' + n2(t.pe_exit), '');
+                h += row('P&L per lot', '', '<span style="color:' + pc(t.net) + '">' + rs(t.net) + '</span>', rs(t.pnl) + ' before charges (' + rs(t.charges) + ')' + (t.breached ? ' · ⚠️ Nifty touched a sold strike' : ''), true);
+                if (t.worst < 0) h += row('Worst moment', '', '<span style="color:var(--red)">' + rs(t.worst) + '</span>', 'the deepest the trade went during the day', false);
+            }
+            h += '</tbody></table></div>';
+            if (t.message && t.status !== 'closed') h += '<div style="font-size:12px;color:var(--text-secondary);margin-top:6px">' + t.message + '</div>';
+            return h;
+        };
+
+        const realHtml = (rows, sm) => {
+            if (!rows || !rows.length) return '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:14px">📒 <b>Real record:</b> starts building from today — every trading day is saved with actual option prices at 9:16, 9:20 and 3:00 PM.</div>';
+            let h = '<div style="font-weight:800;font-size:14.5px;margin:18px 0 6px">📒 Real record (actual option prices)</div>';
+            if (sm) h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">' + tile('Days', sm.trades) + tile('Winning days', sm.win_pct + '%') + tile('Total P&L / lot', rs(sm.total), pc(sm.total), 'after charges') + tile('Worst day', rs(sm.worst), pc(sm.worst)) + '</div>';
+            h += '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><thead><tr>' + ['Date', 'Open', 'Sold CE / PE', 'Collected', 'Bought back', 'P&L / lot'].map((x, i) => '<th style="' + th + (i > 2 ? ';text-align:right' : '') + '">' + x + '</th>').join('') + '</tr></thead><tbody>';
+            rows.slice(0, 30).forEach(r => {
+                h += '<tr><td style="' + td + '">' + dS(r.day) + '</td><td style="' + td + '">' + n0(r.open) + '</td><td style="' + td + '">' + n0(r.ce_strike) + ' / ' + n0(r.pe_strike) + (r.breached ? ' ⚠️' : '') + '</td><td style="' + td + ';text-align:right">' + n2(r.credit) + '</td><td style="' + td + ';text-align:right">' + n2((r.ce_exit || 0) + (r.pe_exit || 0)) + '</td><td style="' + td + ';text-align:right;font-weight:800;color:' + pc(r.net) + '">' + rs(r.net) + '</td></tr>';
+            });
+            return h + '</tbody></table></div>';
+        };
+
+        const curve = (trades) => {
+            if (!trades || trades.length < 2) return '';
+            let eq = 0; const pts = trades.map(t => (eq += t.net));
+            const W = 640, H = 150, P = 6, lo = Math.min(0, ...pts), hi = Math.max(0, ...pts), span = (hi - lo) || 1;
+            const x = i => P + i * (W - 2 * P) / (pts.length - 1), y = v => P + (hi - v) * (H - 2 * P) / span;
+            const d = pts.map((v, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1)).join(' ');
+            const last = pts[pts.length - 1], col = last >= 0 ? '#16a34a' : '#dc2626';
+            return '<div style="margin-top:10px"><div style="font-size:12px;color:var(--text-secondary);font-weight:600;margin-bottom:4px">Running total, 1 lot, after charges — ' + dS(trades[0].day) + ' to ' + dS(trades[trades.length - 1].day) + '</div>'
+                + '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" style="width:100%;height:150px;background:var(--bg-secondary,rgba(0,0,0,.03));border-radius:8px">'
+                + '<line x1="0" x2="' + W + '" y1="' + y(0).toFixed(1) + '" y2="' + y(0).toFixed(1) + '" stroke="#94a3b8" stroke-dasharray="4 4" stroke-width="1"/>'
+                + '<path d="' + d + '" fill="none" stroke="' + col + '" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>'
+                + '<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-secondary)"><span>' + rs(hi) + ' high</span><span>' + rs(lo) + ' low</span></div></div>';
+        };
+
+        const modelHtml = (d) => {
+            const m = d.model;
+            let h = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:20px 0 4px">'
+                + '<div style="font-weight:800;font-size:14.5px">📊 Last 1 year — estimated track record</div>'
+                + (isAdmin ? '<button class="btn" id="sd2-rebuild" style="padding:5px 12px;font-size:12px"' + (d.model_running ? ' disabled' : '') + '>' + (d.model_running ? 'Building…' : '↻ Rebuild') + '</button>' : '') + '</div>';
+            if (!m || !m.summary) {
+                return h + '<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:13px">' + (d.model_running ? '<span class="spinner"></span> Working through a year of Nifty minute prices… this takes a minute or two. The page will update.' : (d.model_error ? 'Could not build: ' + d.model_error : 'Not built yet.')) + '</div>';
+            }
+            const s = m.summary;
+            h += '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px">Same rule replayed on every trading day from ' + dS(m.first) + ' to ' + dS(m.last) + '. Nifty’s real minute-by-minute prices; option prices <b>calculated</b> from India VIX (expired contracts have no price history). Lot ' + m.lot + ', after charges, no slippage.</div>';
+            h += '<div style="display:flex;gap:8px;flex-wrap:wrap">'
+                + tile('Trading days', s.trades) + tile('Winning days', s.win_pct + '%', s.win_pct >= 50 ? 'var(--green)' : 'var(--red)')
+                + tile('Total P&L / lot', rs(s.total), pc(s.total)) + tile('Average day', rs(s.avg), pc(s.avg))
+                + tile('Average win', rs(s.avg_win), 'var(--green)') + tile('Average loss', rs(s.avg_loss), 'var(--red)')
+                + tile('Worst day', rs(s.worst), 'var(--red)') + tile('Biggest fall from peak', rs(s.max_dd), 'var(--red)')
+                + tile('Days Nifty touched a sold strike', s.breach_days, s.breach_days ? 'var(--red)' : null, Math.round(s.breach_days / s.trades * 100) + '% of days')
+                + tile('Typical distance', '±' + n0(s.avg_dist), null, 'avg premium ' + n2(s.avg_credit) + ' pts') + '</div>';
+            h += curve(m.trades);
+            h += '<div style="font-weight:700;font-size:13px;margin:14px 0 4px">Month by month</div><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><thead><tr>' + ['Month', 'Days', 'Win %', 'P&L / lot', 'Worst day'].map((x, i) => '<th style="' + th + (i ? ';text-align:right' : '') + '">' + x + '</th>').join('') + '</tr></thead><tbody>';
+            m.months.slice().reverse().forEach(r => {
+                h += '<tr><td style="' + td + '">' + mS(r.month) + '</td><td style="' + td + ';text-align:right">' + r.trades + '</td><td style="' + td + ';text-align:right">' + r.win_pct + '%</td><td style="' + td + ';text-align:right;font-weight:800;color:' + pc(r.net) + '">' + rs(r.net) + '</td><td style="' + td + ';text-align:right;color:' + pc(r.worst) + '">' + rs(r.worst) + '</td></tr>';
+            });
+            h += '</tbody></table></div>';
+            h += '<div style="margin-top:12px"><button class="btn" id="sd2-days" style="padding:5px 12px;font-size:12px">' + (st.showDays ? 'Hide' : 'Show') + ' day-by-day (last 60)</button></div>';
+            if (st.showDays) {
+                h += '<div style="overflow-x:auto;margin-top:8px"><table style="width:100%;border-collapse:collapse"><thead><tr>' + ['Date', 'Open', 'VIX', 'Straddle', 'Sold CE / PE', 'Collected', 'Nifty day move', 'P&L / lot'].map((x, i) => '<th style="' + th + (i > 4 ? ';text-align:right' : '') + '">' + x + '</th>').join('') + '</tr></thead><tbody>';
+                m.trades.slice(-60).reverse().forEach(r => {
+                    h += '<tr><td style="' + td + '">' + dS(r.day) + (r.dte === 0 ? ' <span style="font-size:10.5px;color:#b45309;font-weight:700">EXPIRY</span>' : '') + '</td><td style="' + td + '">' + n0(r.open) + '</td><td style="' + td + '">' + n2(r.vix) + '</td><td style="' + td + '">' + n2(r.straddle) + '</td><td style="' + td + '">' + n0(r.ce_strike) + ' / ' + n0(r.pe_strike) + (r.breached ? ' ⚠️' : '') + '</td><td style="' + td + ';text-align:right">' + n2(r.credit) + '</td><td style="' + td + ';text-align:right;color:' + pc(r.move_pct) + '">' + (r.move_pct > 0 ? '+' : '') + r.move_pct + '%</td><td style="' + td + ';text-align:right;font-weight:800;color:' + pc(r.net) + '">' + rs(r.net) + '</td></tr>';
+                });
+                h += '</tbody></table></div>';
+            }
+            return h;
+        };
+
+        const paint = () => {
+            if (!document.getElementById('sd2-box')) return;
+            const d = st.data;
+            let h = '<div class="card" style="padding:16px 18px;border-top:3px solid #0ea5e9">'
+                + '<div class="section-title" style="margin:0">🎯 SD2 Intraday Strangle — Nifty (weekly expiry)</div>'
+                + '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;line-height:1.5">ATM = Nifty’s open. Add the ATM call and put at 9:16 AM, double it, round down to 100 points. '
+                + 'Sell the call that far above ATM and the put that far below at 9:20 AM. Buy both back at 3:00 PM.</div>';
+            if (!d) h += '<div style="padding:24px;text-align:center;color:var(--text-secondary)"><span class="spinner"></span> Loading…</div>';
+            else if (d.error) h += '<div style="padding:16px;color:var(--text-secondary);font-size:13px">' + d.error + '</div>';
+            else h += todayHtml(d.today) + realHtml(d.real, d.real_summary) + modelHtml(d);
+            h += '<div style="font-size:10.5px;color:var(--text-secondary);margin-top:12px;font-style:italic">Selling options has unlimited risk on a sharp move. The 1-year figures are an estimate, not real fills. Paper information only — not investment advice; no orders are placed.</div></div>';
+            box.innerHTML = h;
+            const rb = document.getElementById('sd2-rebuild');
+            if (rb) rb.addEventListener('click', async () => { rb.disabled = true; rb.textContent = 'Building…'; try { await api.rebuildSd2Backtest(); } catch (e) {} setTimeout(() => load(), 4000); });
+            const dy = document.getElementById('sd2-days');
+            if (dy) dy.addEventListener('click', () => { st.showDays = !st.showDays; paint(); });
+        };
+        const load = async () => {
+            try { st.data = await api.fetchSd2(); }
+            catch (e) { st.data = { error: 'Could not load: ' + e.message }; }
+            paint();
+            clearTimeout(this._sd2Fast);
+            if (st.data && st.data.model_running) this._sd2Fast = setTimeout(() => { if (document.getElementById('sd2-box')) load(); }, 20000);
+        };
+        paint();
+        load();
+        clearInterval(this._sd2Timer);
+        this._sd2Timer = setInterval(() => { if (!document.getElementById('sd2-box')) return clearInterval(this._sd2Timer); if (!document.hidden) load(); }, 60 * 1000);
     },
 
     // ── Strike-wise open interest over several sessions (multi-strike chart, Nifty page) ──
