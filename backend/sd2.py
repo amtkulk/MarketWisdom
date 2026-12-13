@@ -279,20 +279,25 @@ def _price(spot, K, when, expiry, vix, typ):
 
 
 def _fetch_history(start, end):
-    """Per-day Nifty + VIX minute data, kept in the database: {date: {o, n916, n920, n1500, hi, lo, v916, v920, v1500}}."""
+    """Per-day Nifty + VIX minute data, kept in the database: {date: {o, n916, n920, n1500, hi, lo, v916, v920, v1500}}.
+
+    Works backwards from the newest month and saves after every month, so if Angel stops answering
+    part-way the months already fetched are kept and used. Returns (hist, problem or None)."""
     import angel
     db = _db()
     hist, _ = db.get_screener_results("sd2_hist")
     hist = hist if isinstance(hist, dict) else {}
     sk, vk = angel.spot_key("NIFTY"), angel.vix_key()
-    d = start
-    changed = False
-    while d <= end:
-        e = min(end, d + dt.timedelta(days=CHUNK_DAYS - 1))
+    e = end
+    while e >= start:
+        d = max(start, e - dt.timedelta(days=CHUNK_DAYS - 1))
         days = [x for x in (d + dt.timedelta(days=i) for i in range((e - d).days + 1)) if _trading(x)]
         if any(x.isoformat() not in hist for x in days):
-            nifty = angel.candles(sk[0], sk[1], "ONE_MINUTE", dt.datetime.combine(d, dt.time(9, 15)), dt.datetime.combine(e, dt.time(15, 30)))
-            vix = angel.candles(vk[0], vk[1], "ONE_MINUTE", dt.datetime.combine(d, dt.time(9, 15)), dt.datetime.combine(e, dt.time(15, 30)))
+            try:
+                nifty = angel.candles(sk[0], sk[1], "ONE_MINUTE", dt.datetime.combine(d, dt.time(9, 15)), dt.datetime.combine(e, dt.time(15, 30)))
+                vix = angel.candles(vk[0], vk[1], "ONE_MINUTE", dt.datetime.combine(d, dt.time(9, 15)), dt.datetime.combine(e, dt.time(15, 30)))
+            except Exception as ex:
+                return hist, str(ex)[:160]
             byday, vday = {}, {}
             for r in nifty or []:
                 byday.setdefault(str(r[0])[:10], []).append(r)
@@ -308,11 +313,9 @@ def _fetch_history(start, end):
                            "n1500": _exit_px(rows), "hi": max(v[1] for v in trade.values()) if trade else None,
                            "lo": min(v[2] for v in trade.values()) if trade else None,
                            "v916": _at_close(vrows, T_STRADDLE), "v920": _at_close(vrows, T_ENTRY), "v1500": _exit_px(vrows)}
-                changed = True
-        d = e + dt.timedelta(days=1)
-    if changed:
-        db.save_screener_results("sd2_hist", hist)
-    return hist
+            db.save_screener_results("sd2_hist", hist)
+        e = d - dt.timedelta(days=1)
+    return hist, None
 
 
 def backtest(days=365, n=None):
@@ -320,7 +323,7 @@ def backtest(days=365, n=None):
     n = n or now_ist()
     end = n.date() - dt.timedelta(days=1)
     start = end - dt.timedelta(days=days)
-    hist = _fetch_history(start, end)
+    hist, problem = _fetch_history(start, end)
     lot = _lot()
     trades = []
     for k in sorted(hist):
@@ -355,6 +358,13 @@ def backtest(days=365, n=None):
     out = {"built": n.strftime("%d %b %Y, %I:%M %p"), "lot": lot, "summary": summarize(trades),
            "months": monthly(trades), "trades": trades, "first": trades[0]["day"] if trades else None,
            "last": trades[-1]["day"] if trades else None}
+    if not trades:
+        raise RuntimeError(problem or "No Nifty minute prices came back from Angel One.")
+    if problem:
+        out["partial"] = "Angel One stopped answering part-way (%s), so this covers only the days it sent. The rest is added at the next daily update." % problem
+        old = get_backtest()
+        if old and old.get("summary") and old["summary"]["trades"] > len(trades):
+            return old                                  # keep the fuller record already saved
     _db().save_screener_results("sd2_backtest", out)
     _forget_view()
     return out
@@ -477,14 +487,18 @@ def _beat(ok, note):
         pass
 
 
+TRIES_PER_DAY, RETRY_GAP = 3, 60 * 60
+
+
 def _daily_due(n):
     """True when the once-a-day work (recent real days + the 1-year record) should run now.
 
     Runs after the 3:01 PM close on trading days. If there is no 1-year record at all yet, it runs
-    once on any day. Each day is tried at most once (remembered in the database), so a failure or a
-    server restart can't make it run again and again."""
-    tried, _ = _db().get_screener_results("sd2_daily_try")
-    if tried == n.date().isoformat():
+    on any day. A failed run is tried again an hour later, at most 3 times a day (remembered in the
+    database), so a failure or a server restart can't make it run again and again."""
+    t, _ = _db().get_screener_results("sd2_daily_try")
+    t = t if isinstance(t, dict) and t.get("day") == n.date().isoformat() else None
+    if t and (t.get("ok") or t.get("tries", 0) >= TRIES_PER_DAY or time.time() - t.get("at", 0) < RETRY_GAP):
         return False
     if not get_backtest():
         return True
@@ -494,18 +508,24 @@ def _daily_due(n):
 def daily(n=None):
     """The once-a-day work: real records for recent days, then the 1-year estimate."""
     n = n or now_ist()
-    _db().save_screener_results("sd2_daily_try", n.date().isoformat())
+    t, _ = _db().get_screener_results("sd2_daily_try")
+    tries = t.get("tries", 0) if isinstance(t, dict) and t.get("day") == n.date().isoformat() else 0
+    _db().save_screener_results("sd2_daily_try", {"day": n.date().isoformat(), "tries": tries + 1, "at": time.time(), "ok": False})
     _safe(lambda: backfill_recent(n))
     _forget_view()
     _state["bt_running"] = True
     _state["bt_err"] = None
+    ok = False
     try:
         backtest(n=n)
+        ok = True
     except Exception as e:
-        _state["bt_err"] = str(e)[:200]
+        left = TRIES_PER_DAY - tries - 1
+        _state["bt_err"] = str(e)[:200] + (" — will try again in an hour." if left > 0 else " — will try again after tomorrow's close.")
         print(f"[SD2] backtest: {e}")
     finally:
         _state["bt_running"] = False
+        _db().save_screener_results("sd2_daily_try", {"day": n.date().isoformat(), "tries": tries + 1, "at": time.time(), "ok": ok})
         _forget_view()
 
 

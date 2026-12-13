@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v103',
+    VERSION: 'v104',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.
@@ -5322,12 +5322,13 @@ const app = {
         const modelHtml = (d) => {
             const m = d.model;
             let h = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:20px 0 4px">'
-                + '<div style="font-weight:800;font-size:14.5px">📊 Last 1 year — estimated track record</div>'
+                + '<div style="font-weight:800;font-size:14.5px">📊 ' + (m && m.summary && m.partial ? 'Estimated track record (' + m.summary.trades + ' days so far)' : 'Last 1 year — estimated track record') + '</div>'
                 + (isAdmin ? '<button class="btn" id="sd2-rebuild" style="padding:5px 12px;font-size:12px"' + (d.model_running ? ' disabled' : '') + '>' + (d.model_running ? 'Building…' : '↻ Rebuild') + '</button>' : '') + '</div>';
             if (!m || !m.summary) {
                 return h + '<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:13px">' + (d.model_running ? '<span class="spinner"></span> Working through a year of Nifty minute prices… this takes a few minutes and is done once a day. The page will update.' : (d.model_error ? 'Could not build: ' + d.model_error : 'Not built yet.')) + '</div>';
             }
             const s = m.summary;
+            if (m.partial) h += '<div style="font-size:12px;color:#b45309;margin-bottom:6px">⚠️ ' + m.partial + '</div>';
             h += '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px">Same rule replayed on every trading day from ' + dS(m.first) + ' to ' + dS(m.last) + '. Nifty’s real minute-by-minute prices; option prices <b>calculated</b> from India VIX (expired contracts have no price history). Lot ' + m.lot + ', after charges, no slippage.</div>';
             h += '<div style="display:flex;gap:8px;flex-wrap:wrap">'
                 + tile('Trading days', s.trades) + tile('Winning days', s.win_pct + '%', s.win_pct >= 50 ? 'var(--green)' : 'var(--red)')

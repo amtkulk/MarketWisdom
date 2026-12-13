@@ -56,7 +56,7 @@ MCX_LOT_FALLBACK = {"GOLD": 100, "GOLDM": 10, "GOLDTEN": 1, "GOLDGUINEA": 1, "GO
 
 _lock = threading.RLock()
 _quote_lock = threading.Lock()
-_sess = {"jwt": None, "at": 0.0, "fail_at": 0.0, "error": None, "last_ok": None}
+_sess = {"jwt": None, "at": 0.0, "fail_at": 0.0, "fails": 0, "error": None, "last_ok": None}
 _qcache = {}                # (exch, token) → (time, data)
 _last_quote = [0.0]
 
@@ -127,15 +127,18 @@ def login(force=False):
     with _lock:
         if not force and _sess["jwt"] and time.time() - _sess["at"] < SESSION_HOURS * 3600:
             return _sess["jwt"]
-        if time.time() - _sess["fail_at"] < 60:
+        # after a refused login wait 1, 2, 4 … up to 15 minutes before trying again, so a temporary
+        # block on Angel's side isn't made longer by the server knocking every minute
+        if time.time() - _sess["fail_at"] < min(15 * 60, 60 * 2 ** max(0, _sess["fails"] - 1)):
             raise AngelError(_sess["error"] or "Angel One login failed; retrying shortly")
         d = _post(LOGIN, {"clientcode": os.environ["ANGEL_CLIENT_CODE"], "password": os.environ["ANGEL_PIN"],
                           "totp": totp(os.environ["ANGEL_TOTP_SECRET"])})
         jwt = ((d.get("data") or {}).get("jwtToken")) if d.get("status") else None
         if not jwt:
-            _sess.update(fail_at=time.time(), error="Angel One login failed: %s" % (d.get("message") or d.get("errorcode") or "unknown"))
+            _sess.update(fail_at=time.time(), fails=_sess["fails"] + 1,
+                         error="Angel One login failed: %s" % (d.get("message") or d.get("errorcode") or "unknown"))
             raise AngelError(_sess["error"])
-        _sess.update(jwt=jwt, at=time.time(), error=None, fail_at=0.0)
+        _sess.update(jwt=jwt, at=time.time(), error=None, fail_at=0.0, fails=0)
         return jwt
 
 

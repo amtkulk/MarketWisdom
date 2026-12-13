@@ -158,5 +158,64 @@ calls.clear()
 bt90 = sd2.backtest(days=90, n=at(18, 0))
 assert len(calls) == 0, len(calls)                     # history is kept in the database
 assert 55 <= bt90["summary"]["trades"] <= 66
+
+# -- Angel stops answering part-way: the newest months are kept and shown --
+database.save_screener_results("sd2_hist", {})
+database.save_screener_results("sd2_backtest", None)
+real_candles = angel.candles
+cnt = [0]
+def flaky(*a, **k):
+    cnt[0] += 1
+    if cnt[0] > 6:                                       # 3 months (Nifty + VIX each) then refusals
+        raise angel.AngelError("Angel One login failed: non-JSON reply (HTTP 403)")
+    return real_candles(*a, **k)
+angel.candles = flaky
+part = sd2.backtest(n=at(18, 0))
+assert part["partial"] and "403" in part["partial"], part.get("partial")
+assert 55 <= part["summary"]["trades"] <= 62, part["summary"]["trades"]
+assert part["last"] == "2026-12-09" and part["first"] >= "2026-09-01", (part["first"], part["last"])
+assert sd2.get_backtest()["summary"]["trades"] == part["summary"]["trades"]
+# nothing at all comes back: an error, and the daily job retries an hour later, 3 times at most
+database.save_screener_results("sd2_hist", {})
+database.save_screener_results("sd2_backtest", None)
+database.save_screener_results("sd2_daily_try", None)
+cnt[0] = 99
+sd2._forget_view()
+now = [1000000.0]
+sd2.time = types.SimpleNamespace(time=lambda: now[0], sleep=lambda x: None)
+SUN = dt.datetime(2026, 12, 13, 19, 0)
+assert sd2._daily_due(SUN) is True                     # no record at all: runs even on a Sunday
+sd2.daily(SUN)
+assert sd2._state["bt_err"] and "try again in an hour" in sd2._state["bt_err"], sd2._state
+assert sd2._daily_due(SUN) is False
+now[0] += 3601
+assert sd2._daily_due(SUN) is True
+sd2.daily(SUN); now[0] += 3601; sd2.daily(SUN); now[0] += 3601
+assert "tomorrow" in sd2._state["bt_err"] and sd2._daily_due(SUN) is False      # 3 tries used
+angel.candles = real_candles
+sd2.daily(SUN.replace(day=14, hour=15, minute=10))     # next day after the close: works again
+assert sd2._state["bt_err"] is None and sd2.get_backtest()["summary"]["trades"] > 200
+assert sd2._daily_due(SUN.replace(day=14, hour=16)) is False
+
+# -- login back-off: a refused login isn't retried every minute --
+import time as _time
+angel._sess.update(jwt=None, fail_at=0.0, fails=0, error=None)
+angel.configured = lambda: True
+for k in ("ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_PIN", "ANGEL_TOTP_SECRET"):
+    os.environ[k] = "JBSWY3DPEHPK3PXP"
+posts = []
+angel._post = lambda path, body, jwt=None, timeout=12: posts.append(path) or {"status": False, "message": "non-JSON reply (HTTP 403)", "_http": 403}
+for _ in range(3):
+    try: angel.login()
+    except angel.AngelError: pass
+assert len(posts) == 1 and angel._sess["fails"] == 1
+angel._sess["fail_at"] = _time.time() - 61
+try: angel.login()
+except angel.AngelError: pass
+assert len(posts) == 2 and angel._sess["fails"] == 2
+angel._sess["fail_at"] = _time.time() - 61              # second failure: now waits 2 minutes
+try: angel.login()
+except angel.AngelError: pass
+assert len(posts) == 2
 print("model:", s)
 print("SD2 OK")
