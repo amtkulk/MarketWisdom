@@ -170,6 +170,7 @@ def build_day(d, n=None):
                "dist": dist, "ce_strike": kc, "pe_strike": kp, "ce_token": str(ch[kc]["CE"][0]), "pe_token": str(ch[kp]["PE"][0]),
                "ce_tsym": ch[kc]["CE"][1], "pe_tsym": ch[kp]["PE"][1], "lot": int(ch[kc]["CE"][5]), "status": "set"}
         db.save_screener_results(key, rec)
+        _forget_view()
     if t_now < dt.time(9, 21):
         return rec
     if not rec.get("ce_entry"):
@@ -181,6 +182,7 @@ def build_day(d, n=None):
             return rec
         rec.update(ce_entry=round(ce_e, 2), pe_entry=round(pe_e, 2), credit=round(ce_e + pe_e, 2), status="open")
         db.save_screener_results(key, rec)
+        _forget_view()
     if t_now < dt.time(15, 1):
         try:
             q = angel.quotes([("NFO", rec["ce_token"]), ("NFO", rec["pe_token"]), sk], max_age=20)
@@ -214,6 +216,7 @@ def build_day(d, n=None):
                nifty_hi=hi, nifty_lo=lo, status="closed")
     rec.pop("live", None)
     db.save_screener_results(key, rec)
+    _forget_view()
     return rec
 
 
@@ -353,6 +356,7 @@ def backtest(days=365, n=None):
            "months": monthly(trades), "trades": trades, "first": trades[0]["day"] if trades else None,
            "last": trades[-1]["day"] if trades else None}
     _db().save_screener_results("sd2_backtest", out)
+    _forget_view()
     return out
 
 
@@ -410,38 +414,51 @@ def run_backtest_bg():
     return True
 
 
+_view_cache = {"at": 0.0, "day": None, "data": None}
+VIEW_TTL = 10 * 60          # the page only reads saved results; they change at 9:21 AM, 3:01 PM and once a day
+
+
+def _forget_view():
+    _view_cache["at"] = 0.0
+
+
 def view():
-    """Everything the Nifty page needs: today, recent real trades, the model year."""
-    import angel
+    """Everything the Nifty page needs, read from saved results only.
+
+    Nothing is fetched from Angel or calculated here: today's trade is recorded by the background
+    job at 9:21 AM and 3:01 PM, and the 1-year record is rebuilt once a day after the close.
+    So opening the page is quick and can't start heavy work on the server."""
     n = now_ist()
-    out = {"now": n.strftime("%d %b %Y, %I:%M %p"), "rule": {"round": ROUND, "straddle_at": "9:16 AM", "entry_at": "9:20 AM", "exit_at": "3:00 PM"}}
-    if not angel.configured():
-        out["error"] = "Angel One isn't connected, so live option prices aren't available."
-        return out
     today = n.date()
-    if _trading(today):
-        with _lock:
-            try:
-                out["today"] = build_day(today, n)
-            except Exception as e:
-                out["today"] = {"day": today.isoformat(), "status": "error", "message": str(e)[:160]}
-    else:
-        out["today"] = {"day": today.isoformat(), "status": "holiday", "message": "No trading today."}
+    c = _view_cache
+    if c["data"] is not None and c["day"] == today and time.time() - c["at"] < VIEW_TTL:
+        out = dict(c["data"])
+        out["model_running"] = _state["bt_running"]
+        return out
+    out = {"now": n.strftime("%d %b %Y, %I:%M %p"), "rule": {"round": ROUND, "straddle_at": "9:16 AM", "entry_at": "9:20 AM", "exit_at": "3:00 PM"}}
     try:
-        if not getattr(view, "_backfilled", None) == today.isoformat():
-            view._backfilled = today.isoformat()
-            threading.Thread(target=lambda: _safe(backfill_recent), daemon=True).start()
+        import angel
+        if not angel.configured():
+            out["error"] = "Angel One isn't connected, so option prices aren't available."
+            return out
     except Exception:
         pass
+    if _trading(today):
+        rec, _ = _db().get_screener_results("sd2:" + today.isoformat())
+        if isinstance(rec, dict) and rec:
+            out["today"] = rec
+        elif n.time() < dt.time(9, 21):
+            out["today"] = {"day": today.isoformat(), "status": "waiting", "message": "Today's strikes are worked out at 9:16–9:20 AM and shown here from about 9:25 AM."}
+        else:
+            out["today"] = {"day": today.isoformat(), "status": "waiting", "message": "Today's trade hasn't been recorded yet. It updates at about 9:25 AM and 3:05 PM."}
+    else:
+        out["today"] = {"day": today.isoformat(), "status": "holiday", "message": "No trading today."}
     out["real"] = [r for r in live_records(n) if r.get("status") == "closed"]
     out["real_summary"] = summarize([dict(r, credit=r.get("credit", 0)) for r in reversed(out["real"])]) if out["real"] else None
-    bt = get_backtest()
-    stale = not bt or bt.get("last", "") < (today - dt.timedelta(days=7)).isoformat()
-    if stale and not _state["bt_running"]:
-        run_backtest_bg()
-    out["model"] = bt
+    out["model"] = get_backtest()
     out["model_running"] = _state["bt_running"]
     out["model_error"] = _state["bt_err"]
+    c.update(at=time.time(), day=today, data=out)
     return out
 
 
@@ -460,8 +477,41 @@ def _beat(ok, note):
         pass
 
 
+def _daily_due(n):
+    """True when the once-a-day work (recent real days + the 1-year record) should run now.
+
+    Runs after the 3:01 PM close on trading days. If there is no 1-year record at all yet, it runs
+    once on any day. Each day is tried at most once (remembered in the database), so a failure or a
+    server restart can't make it run again and again."""
+    tried, _ = _db().get_screener_results("sd2_daily_try")
+    if tried == n.date().isoformat():
+        return False
+    if not get_backtest():
+        return True
+    return _trading(n.date()) and n.time() >= dt.time(15, 5)
+
+
+def daily(n=None):
+    """The once-a-day work: real records for recent days, then the 1-year estimate."""
+    n = n or now_ist()
+    _db().save_screener_results("sd2_daily_try", n.date().isoformat())
+    _safe(lambda: backfill_recent(n))
+    _forget_view()
+    _state["bt_running"] = True
+    _state["bt_err"] = None
+    try:
+        backtest(n=n)
+    except Exception as e:
+        _state["bt_err"] = str(e)[:200]
+        print(f"[SD2] backtest: {e}")
+    finally:
+        _state["bt_running"] = False
+        _forget_view()
+
+
 def _loop():
-    """Record today's trade without anyone opening the page: after 9:21 AM and after 3:01 PM."""
+    """Background job, so nothing heavy runs when someone opens the page:
+    today's trade after 9:21 AM and after 3:01 PM, and the daily rebuild after the close."""
     time.sleep(90)
     while True:
         try:
@@ -479,10 +529,8 @@ def _loop():
                                                                   (" · P&L ₹%s" % r.get("net")) if r.get("status") == "closed" else ""))
                     elif n.time() >= dt.time(9, 40):
                         _beat(False, r.get("message") or r.get("status"))
-            if n.weekday() == 5 and 8 <= n.hour < 9 and not _state["bt_running"]:     # Saturday: add the week to the model year
-                bt = get_backtest()
-                if not bt or bt.get("built", "")[:11] != n.strftime("%d %b %Y"):
-                    run_backtest_bg()
+            if angel.configured() and not _state["bt_running"] and _daily_due(n):
+                daily(n)
         except Exception as e:
             print(f"[SD2] {e}")
             _beat(False, str(e)[:120])

@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v102',
+    VERSION: 'v103',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.
@@ -5325,7 +5325,7 @@ const app = {
                 + '<div style="font-weight:800;font-size:14.5px">📊 Last 1 year — estimated track record</div>'
                 + (isAdmin ? '<button class="btn" id="sd2-rebuild" style="padding:5px 12px;font-size:12px"' + (d.model_running ? ' disabled' : '') + '>' + (d.model_running ? 'Building…' : '↻ Rebuild') + '</button>' : '') + '</div>';
             if (!m || !m.summary) {
-                return h + '<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:13px">' + (d.model_running ? '<span class="spinner"></span> Working through a year of Nifty minute prices… this takes a minute or two. The page will update.' : (d.model_error ? 'Could not build: ' + d.model_error : 'Not built yet.')) + '</div>';
+                return h + '<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:13px">' + (d.model_running ? '<span class="spinner"></span> Working through a year of Nifty minute prices… this takes a few minutes and is done once a day. The page will update.' : (d.model_error ? 'Could not build: ' + d.model_error : 'Not built yet.')) + '</div>';
             }
             const s = m.summary;
             h += '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px">Same rule replayed on every trading day from ' + dS(m.first) + ' to ' + dS(m.last) + '. Nifty’s real minute-by-minute prices; option prices <b>calculated</b> from India VIX (expired contracts have no price history). Lot ' + m.lot + ', after charges, no slippage.</div>';
@@ -5361,26 +5361,34 @@ const app = {
                 + '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;line-height:1.5">ATM = Nifty’s open. Add the ATM call and put at 9:16 AM, double it, round down to 100 points. '
                 + 'Sell the call that far above ATM and the put that far below at 9:20 AM. Buy both back at 3:00 PM.</div>';
             if (!d) h += '<div style="padding:24px;text-align:center;color:var(--text-secondary)"><span class="spinner"></span> Loading…</div>';
-            else if (d.error) h += '<div style="padding:16px;color:var(--text-secondary);font-size:13px">' + d.error + '</div>';
+            else if (d.error) h += '<div style="padding:16px;color:var(--text-secondary);font-size:13px">' + d.error + (d.retry ? ' <button class="btn" id="sd2-retry" style="padding:4px 12px;font-size:12px;margin-left:6px">Try again</button>' : '') + '</div>';
             else h += todayHtml(d.today) + realHtml(d.real, d.real_summary) + modelHtml(d);
             h += '<div style="font-size:10.5px;color:var(--text-secondary);margin-top:12px;font-style:italic">Selling options has unlimited risk on a sharp move. The 1-year figures are an estimate, not real fills. Paper information only — not investment advice; no orders are placed.</div></div>';
             box.innerHTML = h;
             const rb = document.getElementById('sd2-rebuild');
             if (rb) rb.addEventListener('click', async () => { rb.disabled = true; rb.textContent = 'Building…'; try { await api.rebuildSd2Backtest(); } catch (e) {} setTimeout(() => load(), 4000); });
+            const rt = document.getElementById('sd2-retry');
+            if (rt) rt.addEventListener('click', () => { st.data = null; paint(); if (st.reload) st.reload(); });
             const dy = document.getElementById('sd2-days');
             if (dy) dy.addEventListener('click', () => { st.showDays = !st.showDays; paint(); });
         };
+        // Loaded once when the page opens: the results change only at about 9:25 AM, 3:05 PM and once a day,
+        // so there is no need to ask the server every minute. While the 1-year record is being built,
+        // look again every 2 minutes until it's ready.
         const load = async () => {
             try { st.data = await api.fetchSd2(); }
-            catch (e) { st.data = { error: 'Could not load: ' + e.message }; }
+            catch (e) {
+                const net = /failed to fetch|networkerror|load failed/i.test(e.message || '');
+                st.data = { error: (net ? 'Could not reach the server. Check your connection and try again.' : 'Could not load: ' + e.message), retry: true };
+            }
             paint();
             clearTimeout(this._sd2Fast);
-            if (st.data && st.data.model_running) this._sd2Fast = setTimeout(() => { if (document.getElementById('sd2-box')) load(); }, 20000);
+            if (st.data && st.data.model_running) this._sd2Fast = setTimeout(() => { if (document.getElementById('sd2-box')) load(); }, 120000);
         };
+        st.reload = load;
         paint();
         load();
         clearInterval(this._sd2Timer);
-        this._sd2Timer = setInterval(() => { if (!document.getElementById('sd2-box')) return clearInterval(this._sd2Timer); if (!document.hidden) load(); }, 60 * 1000);
     },
 
     // ── Strike-wise open interest over several sessions (multi-strike chart, Nifty page) ──

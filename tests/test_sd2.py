@@ -131,17 +131,21 @@ sd2.now_ist = lambda: at(15, 10)
 sd2._trading = lambda d: d.weekday() < 5
 made = sd2.backfill_recent(at(15, 10))                 # only 9 Dec traded the 15 Dec contract (7–8 Dec used 8 Dec's)
 assert made == 1, made
-sd2.view._backfilled = DAY.isoformat()
 calls.clear()
-v = sd2.view()                                          # no model yet → starts building the year in the background
+v = sd2.view()                                          # the page only reads saved results: no Angel calls, no build
+assert len(calls) == 0, calls
 assert v["today"]["status"] == "closed" and len(v["real"]) == 2 and v["real_summary"]["trades"] == 2, v.keys()
 assert [x["day"] for x in v["real"]] == ["2026-12-10", "2026-12-09"]
-assert v["model"] is None and v["model_running"] is True
-import time
-t0 = time.time()
-while sd2._state["bt_running"] and time.time() - t0 < 120:
-    time.sleep(0.2)
+assert v["model"] is None and v["model_running"] is False and not sd2._state["bt_running"]
+# the once-a-day job: due (no 1-year record yet), runs once, then not again the same day
+assert sd2._daily_due(at(15, 10)) is True
+sd2.daily(at(15, 10))
 assert not sd2._state["bt_running"] and sd2._state["bt_err"] is None, sd2._state
+assert sd2._daily_due(at(15, 20)) is False and sd2._daily_due(at(22, 0)) is False
+nxt = dt.datetime.combine(DAY + dt.timedelta(days=1), dt.time(10, 0))
+assert sd2._daily_due(nxt) is False                                       # next day: waits for the close
+assert sd2._daily_due(nxt.replace(hour=15, minute=6)) is True
+assert sd2._daily_due(dt.datetime(2026, 12, 12, 15, 6)) is False          # Saturday: nothing new to add
 assert len(calls) <= 2 * (366 // sd2.CHUNK_DAYS + 2), len(calls)          # 28-day chunks, Nifty + VIX
 bt = sd2.view()["model"]
 s = bt["summary"]
