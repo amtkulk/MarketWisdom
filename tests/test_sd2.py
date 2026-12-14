@@ -129,9 +129,27 @@ angel.quotes = lambda keys, max_age=3.0: (_ for _ in ()).throw(angel.AngelError(
 L2 = sd2.live_view(at(11, 0))
 assert L2["src"] == "candle" and L2["pnl"] is not None and "err" not in L2, L2
 angel.quotes = _q
-assert sd2.live_view(at(15, 2))["status"] == "exiting"
+X = sd2.live_view(at(15, 0, ))                           # 3:00 PM: still running prices
+assert X["status"] == "open"
+X = sd2.live_view(at(15, 2))                            # after 3:01 PM the first viewer finishes the close
+assert X["status"] == "closed" and X["src"] == "final" and X["net"] is not None and X["ce"] is not None, X
 saved, _ = database.get_screener_results("sd2:" + DAY.isoformat())
-assert saved["status"] == "open" and "live" not in saved
+assert saved["status"] == "closed" and X["net"] == saved["net"]
+assert sd2.live_view(at(15, 3)) == X                    # and then it's just read back
+# a fresh open trade whose close can't be fetched yet → last price seen, labelled
+_cd = sd2._day_candles
+saved_open = dict(saved, status="open")
+for k in ("ce_exit", "pe_exit", "pts", "pnl", "net", "charges"): saved_open.pop(k, None)
+database.save_screener_results("sd2:" + DAY.isoformat(), saved_open)
+sd2._close_try["at"] = 0
+sd2._day_candles = lambda *a, **k: {}
+E = sd2.live_view(at(15, 2))
+assert E["status"] == "exiting" and E.get("pnl") is not None and "3:00 PM" in E["message"], E
+sd2._day_candles = _cd
+sd2._close_try["at"] = 0
+database.save_screener_results("sd2:" + DAY.isoformat(), saved)
+saved, _ = database.get_screener_results("sd2:" + DAY.isoformat())
+assert "live" not in saved
 r = sd2.build_day(DAY, at(15, 10))
 assert r["status"] == "closed", r
 ce_x = opt_px(angel.chain_contracts("NIFTY", EXP)[r["ce_strike"]]["CE"], DAY, dt.time(15, 0))

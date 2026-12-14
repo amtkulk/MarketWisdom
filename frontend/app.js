@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v106',
+    VERSION: 'v107',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.
@@ -5266,17 +5266,18 @@ const app = {
         const liveHtml = (L, t) => {
             const wrap = (inner, col) => '<div style="border:1px solid ' + (col || 'var(--border-color)') + ';border-radius:12px;padding:12px 14px;background:var(--bg-secondary,rgba(0,0,0,.03))">' + inner + '</div>';
             if (!L) return wrap('<div style="font-size:13px;color:var(--text-secondary)"><span class="spinner"></span> Getting live prices…</div>');
-            if (L.message || L.err || L.pnl === undefined) return wrap('<div style="font-size:13px;color:var(--text-secondary)">' + (L.message || ('Live prices not available right now' + (L.err ? ': ' + L.err : '.'))) + '</div>');
+            if (L.pnl === undefined || L.pnl === null) return wrap('<div style="font-size:13px;color:var(--text-secondary)">' + (L.message || ('Live prices not available right now' + (L.err ? ': ' + L.err : '.'))) + '</div>');
             const lot = t.lot || 65, col = L.net > 0 ? '#16a34a' : L.net < 0 ? '#dc2626' : '#64748b';
-            let h = '<div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:10px">'
-                + '<div><div style="font-size:11.5px;font-weight:700;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.04em">Running P&amp;L · 1 lot · after charges</div>'
+            let h = (L.message ? '<div style="font-size:12.5px;font-weight:600;color:#b45309;margin-bottom:8px">⏳ ' + L.message + '</div>' : '')
+                + '<div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:10px">'
+                + '<div><div style="font-size:11.5px;font-weight:700;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.04em">' + (L.status === 'closed' ? 'Today’s final P&amp;L' : L.status === 'exiting' ? 'P&amp;L at 3:00 PM exit' : 'Running P&amp;L') + ' · 1 lot · after charges</div>'
                 + '<div style="font-size:28px;font-weight:900;color:' + col + ';line-height:1.15">' + rs(L.net) + '</div>'
                 + '<div style="font-size:12px;color:var(--text-secondary)">' + rs(L.pnl) + ' before charges (≈' + rs(L.charges) + ') · ' + (L.pts > 0 ? '+' : '') + n2(L.pts) + ' pts</div></div>'
-                + '<div style="text-align:right;font-size:12px;color:var(--text-secondary)">' + (L.src === 'live' ? '🟢 Live' : '🕐 Last 1-min price') + ' · ' + L.at + '<br>refreshes every 30 s'
+                + '<div style="text-align:right;font-size:12px;color:var(--text-secondary)">' + (L.status === 'closed' ? '✅ Squared off' : L.status === 'exiting' ? '🕒 Last price seen' : L.src === 'live' ? '🟢 Live' : '🕐 Last 1-min price') + ' · ' + L.at + (L.status === 'exiting' || L.status === 'closed' ? '' : '<br>refreshes every 30 s')
                 + (L.nifty ? '<br><b style="color:var(--text-primary)">Nifty ' + n2(L.nifty) + '</b>' : '') + '</div></div>';
             const leg = (lab, k, sold, now, p) => '<tr><td style="' + td + ';font-weight:700">' + lab + '</td><td style="' + td + ';text-align:right">' + n2(sold) + '</td><td style="' + td + ';text-align:right">' + n2(now) + '</td><td style="' + td + ';text-align:right;font-weight:800;color:' + pc(p) + '">' + rs(p) + '</td>'
                 + '<td style="' + td + ';text-align:right;color:var(--text-secondary);font-size:12px">' + (L.nifty ? (k === 'CE' ? n0(t.ce_strike - L.nifty) + ' pts away' : n0(L.nifty - t.pe_strike) + ' pts away') : '') + '</td></tr>';
-            h += '<div style="overflow-x:auto;margin-top:8px"><table style="width:100%;border-collapse:collapse"><thead><tr>' + ['Sold leg', 'Sold at', 'Now', 'P&L', 'Nifty distance'].map((x, i) => '<th style="' + th + (i ? ';text-align:right' : '') + '">' + x + '</th>').join('') + '</tr></thead><tbody>'
+            h += '<div style="overflow-x:auto;margin-top:8px"><table style="width:100%;border-collapse:collapse"><thead><tr>' + ['Sold leg', 'Sold at', (L.status === 'closed' ? 'Bought back' : 'Now'), 'P&L', (L.status === 'closed' ? '' : 'Nifty distance')].map((x, i) => '<th style="' + th + (i ? ';text-align:right' : '') + '">' + x + '</th>').join('') + '</tr></thead><tbody>'
                 + leg(n0(t.ce_strike) + ' CE', 'CE', t.ce_entry, L.ce, L.ce_pnl) + leg(n0(t.pe_strike) + ' PE', 'PE', t.pe_entry, L.pe, L.pe_pnl)
                 + '<tr><td style="' + td + ';font-weight:800">Total</td><td style="' + td + ';text-align:right;font-weight:700">' + n2(t.credit) + '</td><td style="' + td + ';text-align:right;font-weight:700">' + n2(L.ce + L.pe) + '</td><td style="' + td + ';text-align:right;font-weight:900;color:' + pc(L.pnl) + '">' + rs(L.pnl) + '</td><td style="' + td + '"></td></tr></tbody></table></div>';
             const t12 = hm => { if (!hm) return ''; const [a, b] = hm.split(':').map(Number); return ((a % 12) || 12) + ':' + String(b).padStart(2, '0') + ' ' + (a < 12 ? 'AM' : 'PM'); };
@@ -5303,12 +5304,16 @@ const app = {
             h += row('<span style="color:var(--red)">SELL</span> ' + n0(t.pe_strike) + ' PE', '9:20 AM', t.pe_entry ? n2(t.pe_entry) : '—', n0(t.atm) + ' − ' + n0(t.dist), true);
             if (t.credit) h += row('Premium collected', '', n2(t.credit) + ' pts', rs(t.credit * (t.lot || 65)) + ' per lot');
             if (t.status === 'closed') {
-                h += row('BUY back both', '3:00 PM', n2(t.ce_exit) + ' + ' + n2(t.pe_exit), '');
-                h += row('P&L per lot', '', '<span style="color:' + pc(t.net) + '">' + rs(t.net) + '</span>', rs(t.pnl) + ' before charges (' + rs(t.charges) + ')' + (t.breached ? ' · ⚠️ Nifty touched a sold strike' : ''), true);
+                h += row('BUY back both', '3:00 PM', n2(t.ce_exit) + ' + ' + n2(t.pe_exit), t.breached ? '⚠️ Nifty touched a sold strike today' : '');
                 if (t.worst < 0) h += row('Worst moment', '', '<span style="color:var(--red)">' + rs(t.worst) + '</span>', 'the deepest the trade went during the day', false);
             }
             h += '</tbody></table></div>';
             if (t.status === 'open') h += '<div id="sd2-live" style="margin-top:12px">' + liveHtml(st.live, t) + '</div>';
+            if (t.status === 'closed' && t.ce_exit !== undefined) {
+                const lot = t.lot || 65;
+                h += '<div style="margin-top:12px">' + liveHtml({ status: 'closed', at: '3:00 PM', ce: t.ce_exit, pe: t.pe_exit, pts: t.pts, pnl: t.pnl, charges: t.charges, net: t.net,
+                    ce_pnl: Math.round((t.ce_entry - t.ce_exit) * lot), pe_pnl: Math.round((t.pe_entry - t.pe_exit) * lot) }, t) + '</div>';
+            }
             if (t.message && t.status !== 'closed') h += '<div style="font-size:12px;color:var(--text-secondary);margin-top:6px">' + t.message + '</div>';
             return h;
         };
@@ -5412,9 +5417,9 @@ const app = {
             const t = st.data && st.data.today;
             if (!document.getElementById('sd2-box')) return clearInterval(this._sd2Timer);
             if (!t || t.status !== 'open' || document.hidden) return;
-            if (istHM() > 15 * 60 + 6) { clearInterval(this._sd2Timer); return setTimeout(() => load(), 1000); }
+            if (istHM() > 16 * 60) { clearInterval(this._sd2Timer); return load(); }
             try { st.live = await api.fetchSd2Live(); } catch (e) { st.live = { err: e.message }; }
-            if (st.live && st.live.status && st.live.status !== 'open' && st.live.status !== 'exiting') { clearInterval(this._sd2Timer); return load(); }
+            if (st.live && st.live.status && st.live.status !== 'open' && st.live.status !== 'exiting') { clearInterval(this._sd2Timer); st.live = null; return load(); }   // closed → show the final table
             const lb = document.getElementById('sd2-live');
             if (lb) lb.innerHTML = liveHtml(st.live, t);
         };

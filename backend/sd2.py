@@ -236,17 +236,45 @@ def _intraday(rec, d, n):
     return c
 
 
+_close_try = {"at": 0.0}
+
+
+def _final(rec):
+    """Today's closed trade in the same shape as the running P&L."""
+    lot = rec.get("lot") or 65
+    return {"status": "closed", "src": "final", "at": "3:00 PM", "ce": rec.get("ce_exit"), "pe": rec.get("pe_exit"),
+            "pts": rec.get("pts"), "pnl": rec.get("pnl"), "charges": rec.get("charges"), "net": rec.get("net"),
+            "ce_pnl": round((rec["ce_entry"] - rec["ce_exit"]) * lot), "pe_pnl": round((rec["pe_entry"] - rec["pe_exit"]) * lot),
+            "worst": rec.get("worst"), "nifty": None}
+
+
 def live_view(n=None):
-    """Running P&L for the page while today's trade is open (9:20 AM – 3:00 PM). Light: one shared,
-    cached quote call; the trade itself is still recorded only by the background job."""
+    """Running P&L for the page while today's trade is open (9:20 AM – 3:00 PM), then the 3:00 PM result.
+    Light: one shared, cached quote call. After 3:01 PM, if the background job hasn't saved the close yet,
+    the first viewer finishes it (at most one try a minute), so the result shows straight away."""
     n = n or now_ist()
     d = n.date()
     rec, _ = _db().get_screener_results("sd2:" + d.isoformat())
+    if isinstance(rec, dict) and rec.get("status") == "closed" and rec.get("ce_exit") is not None:
+        return _final(rec)
     if not (isinstance(rec, dict) and rec.get("status") == "open" and rec.get("credit")):
         return {"status": (rec or {}).get("status") if isinstance(rec, dict) else None}
-    if n.time() >= dt.time(15, 1):
-        return {"status": "exiting", "message": "Exit at 3:00 PM — the final result is saved at about 3:05 PM."}
     c = _live_cache
+    if n.time() >= dt.time(15, 1):
+        if time.time() - _close_try["at"] > 60:
+            _close_try["at"] = time.time()
+            try:
+                with _lock:
+                    r = build_day(d, n)
+                if r.get("status") == "closed":
+                    _beat(True, "closed · sell %s CE / %s PE · P&L ₹%s" % (r.get("ce_strike"), r.get("pe_strike"), r.get("net")))
+                    return _final(r)
+            except Exception as e:
+                print(f"[SD2] close: {e}")
+        last = c["data"] if c["key"] == d.isoformat() and c["data"] and c["data"].get("pnl") is not None else None
+        out = dict(last or {}, status="exiting",
+                   message="Squared off at 3:00 PM — saving the final 3:00 PM prices, this takes a minute." + (" Last price seen is shown below." if last else ""))
+        return out
     if c["key"] == d.isoformat() and c["data"] and time.time() - c["at"] < LIVE_TTL:
         return c["data"]
     with _lock:
