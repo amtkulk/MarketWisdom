@@ -184,15 +184,6 @@ def build_day(d, n=None):
         db.save_screener_results(key, rec)
         _forget_view()
     if t_now < dt.time(15, 1):
-        try:
-            q = angel.quotes([("NFO", rec["ce_token"]), ("NFO", rec["pe_token"]), sk], max_age=20)
-            cl, pl = (q.get(("NFO", rec["ce_token"])) or {}).get("ltp"), (q.get(("NFO", rec["pe_token"])) or {}).get("ltp")
-            if cl is not None and pl is not None:
-                pts = rec["credit"] - (cl + pl)
-                rec["live"] = {"ce": cl, "pe": pl, "nifty": (q.get(sk) or {}).get("ltp"), "pts": round(pts, 2),
-                               "pnl": round(pts * rec["lot"]), "at": n.strftime("%I:%M %p")}
-        except Exception as e:
-            rec["live_err"] = str(e)[:100]
         return rec
     ce = _day_candles("NFO", rec["ce_token"], d, start=dt.time(9, 20))
     pe = _day_candles("NFO", rec["pe_token"], d, start=dt.time(9, 20))
@@ -218,6 +209,89 @@ def build_day(d, n=None):
     db.save_screener_results(key, rec)
     _forget_view()
     return rec
+
+
+_intra = {}
+INTRA_TTL = 5 * 60          # minute candles of the two sold options: refetched at most every 5 min
+LIVE_TTL = 20               # running P&L: one shared quote call at most every 20 s, whoever is watching
+_live_cache = {"at": 0.0, "key": None, "data": None}
+
+
+def _intraday(rec, d, n):
+    """The two sold options minute by minute since 9:20 (kept for a minute): latest closes + best/worst so far."""
+    key = (d.isoformat(), rec["ce_token"], rec["pe_token"])
+    c = _intra.get(key)
+    if c and time.time() - c["at"] < INTRA_TTL:
+        return c
+    end = min(n.time(), dt.time(15, 0))
+    ce = _day_candles("NFO", rec["ce_token"], d, start=dt.time(9, 20), end=end)
+    pe = _day_candles("NFO", rec["pe_token"], d, start=dt.time(9, 20), end=end)
+    mins = sorted(set(ce) & set(pe))
+    path = [(m, rec["credit"] - (ce[m][3] + pe[m][3])) for m in mins if m >= "09:20"]
+    c = {"at": time.time(), "ce": ce[mins[-1]][3] if mins else None, "pe": pe[mins[-1]][3] if mins else None,
+         "min": mins[-1] if mins else None,
+         "best": max(path, key=lambda x: x[1]) if path else None, "worst": min(path, key=lambda x: x[1]) if path else None}
+    _intra.clear()
+    _intra[key] = c
+    return c
+
+
+def live_view(n=None):
+    """Running P&L for the page while today's trade is open (9:20 AM – 3:00 PM). Light: one shared,
+    cached quote call; the trade itself is still recorded only by the background job."""
+    n = n or now_ist()
+    d = n.date()
+    rec, _ = _db().get_screener_results("sd2:" + d.isoformat())
+    if not (isinstance(rec, dict) and rec.get("status") == "open" and rec.get("credit")):
+        return {"status": (rec or {}).get("status") if isinstance(rec, dict) else None}
+    if n.time() >= dt.time(15, 1):
+        return {"status": "exiting", "message": "Exit at 3:00 PM — the final result is saved at about 3:05 PM."}
+    c = _live_cache
+    if c["key"] == d.isoformat() and c["data"] and time.time() - c["at"] < LIVE_TTL:
+        return c["data"]
+    with _lock:
+        if c["key"] == d.isoformat() and c["data"] and time.time() - c["at"] < LIVE_TTL:
+            return c["data"]
+        out = dict(live_pnl(rec, d, n), status="open")
+        c.update(at=time.time(), key=d.isoformat(), data=out)
+    return out
+
+
+def live_pnl(rec, d, n, sk=None):
+    """Running profit or loss of today's open trade: live prices, else the latest one-minute candle."""
+    import angel
+    sk = sk or angel.spot_key("NIFTY")
+    lot, out = rec["lot"], {"at": n.strftime("%I:%M %p")}
+    cl = pl = spot = None
+    try:
+        q = angel.quotes([("NFO", rec["ce_token"]), ("NFO", rec["pe_token"]), sk], max_age=15)
+        cl, pl = (q.get(("NFO", rec["ce_token"])) or {}).get("ltp"), (q.get(("NFO", rec["pe_token"])) or {}).get("ltp")
+        spot = (q.get(sk) or {}).get("ltp")
+        out["src"] = "live"
+    except Exception as e:
+        out["err"] = str(e)[:120]
+    intra = None
+    try:
+        intra = _intraday(rec, d, n)
+    except Exception as e:
+        out.setdefault("err", str(e)[:120])
+    if (not cl or not pl) and intra and intra.get("ce") and intra.get("pe"):
+        cl, pl = intra["ce"], intra["pe"]
+        h, m = map(int, intra["min"].split(":"))
+        out.update(src="candle", at=dt.time(h, m).strftime("%I:%M %p"))
+    if not cl or not pl:
+        out["err"] = out.get("err") or "No price for the sold options yet."
+        return out
+    pts = rec["credit"] - (cl + pl)
+    ch = _charges(lot, [rec["ce_entry"], rec["pe_entry"]], [cl, pl])
+    out.update(ce=round(cl, 2), pe=round(pl, 2), nifty=spot, pts=round(pts, 2), pnl=round(pts * lot),
+               ce_pnl=round((rec["ce_entry"] - cl) * lot), pe_pnl=round((rec["pe_entry"] - pl) * lot),
+               charges=ch, net=round(pts * lot - ch))
+    if intra and intra.get("best"):
+        out.update(best=round(max(intra["best"][1], pts) * lot), best_at=intra["best"][0],
+                   worst=round(min(intra["worst"][1], pts) * lot), worst_at=intra["worst"][0])
+    out.pop("err", None)
+    return out
 
 
 def live_records(n=None, days=40):

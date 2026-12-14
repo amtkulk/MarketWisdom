@@ -323,6 +323,14 @@ const api = {
         return data;
     },
 
+    async fetchSd2Live() {
+        const res = await fetch(`${API_BASE_URL}/nifty/sd2/live`, { cache: 'no-store', headers: this._authH() });
+        let data;
+        try { data = await res.json(); } catch(e) { throw new Error(`Server error (Status: ${res.status}).`); }
+        if (!res.ok) throw new Error(data.message || data.error || 'Failed to load live P&L');
+        return data;
+    },
+
     async rebuildSd2Backtest() {
         const res = await fetch(`${API_BASE_URL}/nifty/sd2/backtest`, { method: 'POST', headers: this._authH() });
         return res.json();

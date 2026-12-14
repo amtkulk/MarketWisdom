@@ -111,8 +111,25 @@ assert r["dist"] == sd2.distance(c916 + p916)
 assert r["ce_strike"] == 25900 + r["dist"] and r["pe_strike"] == 25900 - r["dist"], r
 assert isinstance(r["ce_strike"], int)
 r = sd2.build_day(DAY, at(11, 0))
-assert r["status"] == "open" and r["credit"] > 0 and "live" in r, r
-assert abs(r["live"]["pnl"] - round(r["live"]["pts"] * 65)) <= 1
+assert r["status"] == "open" and r["credit"] > 0 and "live" not in r, r
+# running P&L for the page: live quotes, cached and shared
+qcalls = []
+_q = angel.quotes
+angel.quotes = lambda keys, max_age=3.0: (qcalls.append(keys), _q(keys, max_age))[1]
+L = sd2.live_view(at(11, 0))
+assert L["status"] == "open" and L["src"] == "live" and L["at"] == "11:00 AM", L
+ce_now = opt_px(angel.chain_contracts("NIFTY", EXP)[r["ce_strike"]]["CE"], DAY, dt.time(11, 0))
+assert abs(L["ce"] - ce_now) < 0.02 and abs(L["pnl"] - round((r["credit"] - L["ce"] - L["pe"]) * 65)) <= 1, L
+assert abs(L["ce_pnl"] + L["pe_pnl"] - L["pnl"]) <= 2 and L["net"] < L["pnl"] and L["charges"] > 0
+assert L["worst"] <= L["pnl"] <= L["best"] and L["best_at"] >= "09:20", L
+assert sd2.live_view(at(11, 0)) is L and len(qcalls) == 1          # second viewer within 20 s: no new call
+# quotes down → latest one-minute candle instead
+sd2._live_cache["at"] = 0
+angel.quotes = lambda keys, max_age=3.0: (_ for _ in ()).throw(angel.AngelError("rate limit"))
+L2 = sd2.live_view(at(11, 0))
+assert L2["src"] == "candle" and L2["pnl"] is not None and "err" not in L2, L2
+angel.quotes = _q
+assert sd2.live_view(at(15, 2))["status"] == "exiting"
 saved, _ = database.get_screener_results("sd2:" + DAY.isoformat())
 assert saved["status"] == "open" and "live" not in saved
 r = sd2.build_day(DAY, at(15, 10))
