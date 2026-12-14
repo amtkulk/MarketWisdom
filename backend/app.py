@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v108"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v109"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -4412,6 +4412,61 @@ def api_nifty_sd2():
         return jsonify(sd2.view())
     except Exception as e:
         return jsonify({"error": str(e)[:200]}), 200
+
+
+# ── Mutual funds (public page: AMFI list + mfapi.in history) ──────────────
+@app.route("/api/mf/search")
+def api_mf_search():
+    import mutual_funds as mf
+    q = (request.args.get("q") or "").strip()[:80]
+    try:
+        return jsonify({"results": mf.search(q, direct_only=request.args.get("direct", "1") == "1",
+                                            growth_only=request.args.get("growth", "1") == "1")})
+    except Exception as e:
+        return jsonify({"results": [], "error": str(e)[:200]}), 200
+
+
+@app.route("/api/mf/fund/<int:code>")
+def api_mf_fund(code):
+    import mutual_funds as mf
+    try:
+        return jsonify(mf.fund(code))
+    except Exception as e:
+        return jsonify({"error": "Couldn't load this fund: " + str(e)[:160]}), 200
+
+
+@app.route("/api/mf/benchmark")
+def api_mf_benchmark():
+    import mutual_funds as mf
+    try:
+        return jsonify(mf.bench_series() or {"error": "Benchmark not available right now."})
+    except Exception as e:
+        return jsonify({"error": str(e)[:160]}), 200
+
+
+@app.route("/api/mf/top")
+def api_mf_top():
+    import mutual_funds as mf
+    try:
+        return jsonify(mf.top(request.args.get("cat") or None))
+    except Exception as e:
+        return jsonify({"ready": False, "error": str(e)[:200]}), 200
+
+
+@app.route("/api/mf/top/rebuild", methods=["POST"])
+def api_mf_top_rebuild():
+    u = current_user()
+    if not u or not u.get("is_admin"):
+        return jsonify({"error": "Admins only."}), 403
+    import mutual_funds as mf
+    return jsonify({"started": mf.run_board_bg()})
+
+
+try:
+    import mutual_funds as _mf
+    _mf.ensure_started()
+except Exception as _e:
+    print(f"[MF] start: {_e}")
 
 
 @app.route("/api/sector-pulse")

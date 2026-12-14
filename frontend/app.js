@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v108',
+    VERSION: 'v109',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.
@@ -29,7 +29,7 @@ const app = {
     // Public (no sign-in) so the AdSense crawler + search engines see real
     // content, and casual visitors get value before signing up. Personal/compute
     // -heavy pages (watchlist, screeners, overview, chartink) stay gated.
-    PUBLIC_ROUTES: new Set(['home', 'global', 'heatmap', 'autosales', 'ipo', 'war-news', 'about', 'contact', 'disclaimer']),
+    PUBLIC_ROUTES: new Set(['home', 'global', 'heatmap', 'autosales', 'ipo', 'mf', 'war-news', 'about', 'contact', 'disclaimer']),
     // Scanners: switched off for everyone except admins for now (shown greyed out with a lock).
     // To open one to everyone again, remove it from this list (and from SCANNER_ADMIN_ONLY on the server).
     ADMIN_ONLY_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'radar', 'track', 'health', 'swing']),
@@ -314,7 +314,7 @@ const app = {
         }
         const label = ({
             global: 'Global Market', 'war-news': 'War News', telegram: 'Telegram Feed',
-            screener: 'Stock Screener', master: 'Master Screener', smallmid: 'Small/Mid Master', microcap: 'Micro Cap Scanner', gems: 'Hidden Gems', wyckoff: 'Wyckoff Momentum', multibagger: 'Multibagger Early Signal', orders: 'Corporate Actions', corp: 'Corporate Actions', 'admin-users': 'User Consents', 'admin-usage': 'Site Usage', results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales Tracker', ipo: 'IPO & GMP', radar: 'Options Strategy Radar', track: 'Scanner Track Record', health: 'System Health', swing: 'Swing Trades', stock: 'Stock Research',
+            screener: 'Stock Screener', master: 'Master Screener', smallmid: 'Small/Mid Master', microcap: 'Micro Cap Scanner', gems: 'Hidden Gems', wyckoff: 'Wyckoff Momentum', multibagger: 'Multibagger Early Signal', orders: 'Corporate Actions', corp: 'Corporate Actions', 'admin-users': 'User Consents', 'admin-usage': 'Site Usage', results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales Tracker', ipo: 'IPO & GMP', mf: 'Mutual Funds', radar: 'Options Strategy Radar', track: 'Scanner Track Record', health: 'System Health', swing: 'Swing Trades', stock: 'Stock Research',
             overview: 'Stock Overview', reits: 'REITs & InvITs', action: 'Stock Action', heatmap: 'Indices Heatmap', chartink: 'Chartink Comparator', paper: 'Paper Trading', 'paper-admin': 'Paper Trading Requests',
             nifty: 'Nifty Analysis', watchlist: 'Watchlist',
         })[attemptedRoute] || 'this page';
@@ -453,6 +453,9 @@ const app = {
                 break;
             case 'ipo':
                 this.renderIpo(container);
+                break;
+            case 'mf':
+                this._lazy(container, seq, 'mf.js', () => MF.render(container));
                 break;
             case 'results':
                 this.renderResults(container);
@@ -1718,7 +1721,7 @@ const app = {
         const PAGE_NAMES = { home: 'Home', global: 'Global Market', nifty: 'Nifty Analysis', heatmap: 'Heatmap', reits: 'REITs/InvITs',
             'war-news': 'War News', telegram: 'Telegram Feed', screener: 'Stock Screener', master: 'Master Screener', smallmid: 'Small/Mid Master',
             microcap: 'Micro Cap', gems: 'Hidden Gems', multibagger: 'Multibagger Signal', corp: 'Corporate Actions', orders: 'Corporate Actions',
-            results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales', ipo: 'IPO & GMP', radar: 'Options Strategy Radar', track: 'Scanner Track Record', health: 'System Health', swing: 'Swing Trades', paper: 'Paper Trading', 'paper-admin': 'Paper Requests', daytrader: 'Day Trader Scanner', wyckoff: 'Wyckoff', overview: 'Stock Overview', chartink: 'Chartink Comparator', watchlist: 'Watchlist',
+            results: 'Nifty50 Result Analyzer', autosales: 'Auto Sales', ipo: 'IPO & GMP', mf: 'Mutual Funds', radar: 'Options Strategy Radar', track: 'Scanner Track Record', health: 'System Health', swing: 'Swing Trades', paper: 'Paper Trading', 'paper-admin': 'Paper Requests', daytrader: 'Day Trader Scanner', wyckoff: 'Wyckoff', overview: 'Stock Overview', chartink: 'Chartink Comparator', watchlist: 'Watchlist',
             'admin-users': 'User Consents', 'admin-usage': 'Site Usage', about: 'About', contact: 'Contact', disclaimer: 'Disclaimer' };
         const pageName = (p) => PAGE_NAMES[p] || (p.startsWith('gate-') ? 'Sign-in prompt · ' + (PAGE_NAMES[p.slice(5)] || p.slice(5)) : p);
 
