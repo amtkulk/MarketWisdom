@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v107',
+    VERSION: 'v108',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.
@@ -666,15 +666,23 @@ const app = {
             <div style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px">
                 <div>
                     <h2 style="font-size:22px;font-weight:800;color:var(--text-primary);margin-bottom:4px">🗺️ Indices Heatmap</h2>
-                    <p style="font-size:13px;color:var(--text-secondary)">Live NSE indices, coloured by today's % change · green = up, red = down</p>
+                    <p style="font-size:13px;color:var(--text-secondary)">Live NSE indices, coloured by today's % change · green = up, red = down · sector breadth, money flow, rotation and today’s sector race below</p>
                 </div>
                 <div style="display:flex;align-items:center;gap:12px">
                     <div id="heatmap-legend" style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text-secondary)"></div>
                     <button class="btn" id="btn-refresh-heatmap" style="padding:8px 16px;font-size:13px">↻ Refresh</button>
                 </div>
             </div>
+            <div id="sp-top"></div>
             <div id="heatmap-body"><div style="text-align:center;padding:40px"><div class="big-spinner"></div><div style="color:var(--text-secondary);font-size:13px">Loading indices…</div></div></div>
+            <div id="sp-main"></div>
         `;
+        // Sector Pulse (live breadth, sector table, race, rotation) — its own file, loaded on demand
+        const seqHm = this._navSeq;
+        this.need('sectors.js').then(() => {
+            const t = document.getElementById('sp-top'), m = document.getElementById('sp-main');
+            if (this._navSeq === seqHm && t && m) Sectors.render(t, m);
+        }).catch(() => {});
 
         // Build the legend swatches once.
         const legend = document.getElementById('heatmap-legend');
