@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v109"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v110"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -4412,6 +4412,27 @@ def api_nifty_sd2():
         return jsonify(sd2.view())
     except Exception as e:
         return jsonify({"error": str(e)[:200]}), 200
+
+
+# ── Gyaan levels (Gann Square of 9 from Nifty's open) → Telegram at 9:16 AM ──
+@app.route("/api/health/post-gann", methods=["POST"])
+def api_post_gann():
+    u = current_user()
+    if not u or not u.get("is_admin"):
+        return jsonify({"error": "Admins only."}), 403
+    import gann_levels
+    try:
+        ok, msg = gann_levels.post()
+        return jsonify({"ok": ok, "message": msg})
+    except Exception as e:
+        return jsonify({"ok": False, "message": str(e)[:160]})
+
+
+try:
+    import gann_levels as _gann
+    _gann.ensure_started()
+except Exception as _e:
+    print(f"[Gyaan] start: {_e}")
 
 
 # ── Mutual funds (public page: AMFI list + mfapi.in history) ──────────────

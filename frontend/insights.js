@@ -237,7 +237,7 @@ const Insights = {
         const td = 'padding:9px 8px;border-bottom:1px solid rgba(15,23,42,0.06);font-size:12.5px;vertical-align:top;text-align:left';
         const bad = d.jobs.filter(j => j.state === 'failing' || j.state === 'late').length;
         let h = '<div class="card" style="padding:14px 16px"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center"><div style="font-weight:800;font-size:15px;color:' + (bad ? 'var(--red)' : 'var(--green)') + '">' + (bad ? '⚠️ ' + bad + ' job' + (bad > 1 ? 's need' : ' needs') + ' attention' : '✅ All jobs that should have run are working') + '</div>'
-            + '<div style="display:flex;gap:8px;align-items:center;font-size:12px;color:var(--text-secondary)">Checked ' + this.e(d.now) + ' · Telegram alerts: ' + (d.telegram ? '<b style="color:var(--green)">on</b>' : '<b>off</b>') + '<button class="btn hl-tg" id="hl-tg" data-t="admin" style="padding:5px 10px;font-size:12px">Test my chat</button><button class="btn hl-tg" data-t="channel" style="padding:5px 10px;font-size:12px">Test channel</button><button class="btn hl-tg" data-t="global" style="padding:5px 10px;font-size:12px">Post global snapshot now</button></div></div>'
+            + '<div style="display:flex;gap:8px;align-items:center;font-size:12px;color:var(--text-secondary)">Checked ' + this.e(d.now) + ' · Telegram alerts: ' + (d.telegram ? '<b style="color:var(--green)">on</b>' : '<b>off</b>') + '<button class="btn hl-tg" id="hl-tg" data-t="admin" style="padding:5px 10px;font-size:12px">Test my chat</button><button class="btn hl-tg" data-t="channel" style="padding:5px 10px;font-size:12px">Test channel</button><button class="btn hl-tg" data-t="global" style="padding:5px 10px;font-size:12px">Post global snapshot now</button><button class="btn hl-tg" data-t="gann" style="padding:5px 10px;font-size:12px">Post Gyaan levels now</button></div></div>'
             + '<div style="overflow-x:auto;margin-top:10px"><table style="width:100%;border-collapse:collapse;min-width:720px"><thead><tr style="font-size:11px;color:var(--text-secondary)"><th style="' + td + '">Job</th><th style="' + td + '">Status</th><th style="' + td + '">Last success</th><th style="' + td + '">Last result / error</th><th style="' + td + '">Runs</th></tr></thead><tbody>';
         d.jobs.forEach(j => {
             const s = S[j.state] || S.unknown;
@@ -251,7 +251,7 @@ const Insights = {
         document.getElementById('hl-body').innerHTML = h;
         document.querySelectorAll('.hl-tg').forEach(btn => btn.addEventListener('click', async ev => {
             const b = ev.currentTarget; b.disabled = true;
-            try { const r = await this.get('/health/test-telegram', { method: 'POST', body: JSON.stringify({ target: b.dataset.t }) }); b.textContent = (r.ok ? '✅ ' : '⚠️ ') + r.message; }
+            try { const r = b.dataset.t === 'gann' ? await this.get('/health/post-gann', { method: 'POST', body: '{}' }) : await this.get('/health/test-telegram', { method: 'POST', body: JSON.stringify({ target: b.dataset.t }) }); b.textContent = (r.ok ? '✅ ' : '⚠️ ') + r.message; }
             catch (e) { b.textContent = '⚠️ ' + e.message; }
         }));
     },

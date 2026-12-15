@@ -26,6 +26,7 @@ JOBS = {
     "tg_global": ("Global market snapshot → Telegram", 4 * 60, "6, 8, 9:13 AM, 12, 3, 6, 9, 11 PM"),
     "sd2": ("Nifty SD2 strangle record", 70 * 60, "9:21 AM and 3:01 PM on trading days"),
     "mf_board": ("Mutual funds — top funds by category", 26 * 60, "7:00 AM daily"),
+    "tg_gann": ("Gyaan levels → Telegram", 70 * 60, "9:16 AM on trading days"),
 }
 MARKET_ONLY = {"oi_writers", "paper_orders"}
 DAYTIME_ONLY = {"ipo", "tg_global"}
