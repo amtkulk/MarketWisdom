@@ -194,7 +194,45 @@ def view():
             doc = _load()
             if not doc or doc.get("day") != n.date().isoformat():
                 doc = build(n)              # first visit after 9 AM if the server was asleep at 9
-    return dict(doc, show=True, until="11:00 PM")
+    out = dict(doc, show=True, until="11:00 PM")
+    try:
+        out["rows"], out["live_at"] = add_live(doc.get("rows") or [], n)
+    except Exception as e:
+        out["live_err"] = str(e)[:120]
+    return out
+
+
+_live = {"at": 0.0, "key": None, "data": {}}
+LIVE_TTL = 30
+
+
+def add_live(rows, n=None):
+    """Today's open and the current price (CMP) for each stock, from Angel One. One shared quote call,
+    at most every 30 seconds, whoever is looking."""
+    import angel
+    n = n or now_ist()
+    rows = [dict(r) for r in rows]
+    if not rows or not angel.configured():
+        return rows, None
+    syms = tuple(sorted(r["symbol"] for r in rows))
+    c = _live
+    if c["key"] != syms or time.time() - c["at"] > LIVE_TTL:
+        m = angel.load_master()
+        keys = {}
+        for sym in syms:
+            v = m["eq"].get(sym)
+            if v:
+                keys[sym] = ("NSE", str(v[0]))
+        q = angel.quotes(list(keys.values()), max_age=LIVE_TTL) if keys else {}
+        c.update(at=time.time(), key=syms, data={sym: q.get(k) or {} for sym, k in keys.items()}, when=n.strftime("%I:%M %p"))
+    for r in rows:
+        x = c["data"].get(r["symbol"]) or {}
+        ltp, op, prev = x.get("ltp"), x.get("open"), x.get("close")
+        r["open"] = round(op, 2) if op else None
+        r["cmp"] = round(ltp, 2) if ltp else None
+        r["chg_pct"] = round(x["chg_pct"], 2) if x.get("chg_pct") is not None else (round((ltp / prev - 1) * 100, 2) if ltp and prev else None)
+        r["from_open_pct"] = round((ltp / op - 1) * 100, 2) if ltp and op else None
+    return rows, c.get("when")
 
 
 def _loop():

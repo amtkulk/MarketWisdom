@@ -52,4 +52,23 @@ assert c.get("/api/stock-of-the-day?rebuild=1").status_code == 401              
 A.current_user = lambda: {"email": "a@b.c", "name": "A", "is_admin": True}; A._session_user = A.current_user; A._has_consent = lambda e: True
 NOW[0] = dt.datetime(2026, 12, 15, 10, 0)
 j = c.get("/api/stock-of-the-day").get_json(); assert j["show"] and j["rows"], j
+# live open + CMP from Angel (one shared call, cached 30 s)
+import angel
+syms = [r["symbol"] for r in j["rows"]]
+angel._master.update(date="x", eq={sy: (str(5000 + i), sy + "-EQ", 0.05) for i, sy in enumerate(syms)}, idx={}, fo={}, mcx={}, tok={}, mtok={}, loaded_at="t", error=None)
+angel.load_master = lambda force=False: angel._master
+angel.configured = lambda: True
+qc = []
+def quotes(keys, max_age=3.0):
+    qc.append(len(keys))
+    return {k: {"ltp": 110.0, "open": 100.0, "close": 105.0, "chg_pct": None} for k in keys[1:]}      # first stock: no quote
+angel.quotes = quotes
+S._live.update(at=0.0, key=None)
+j = c.get("/api/stock-of-the-day").get_json()
+r1, r2 = j["rows"][0], j["rows"][1]
+assert r1["cmp"] is None and r1["open"] is None
+assert r2["open"] == 100.0 and r2["cmp"] == 110.0 and r2["from_open_pct"] == 10.0 and r2["chg_pct"] == 4.76, r2
+assert j["live_at"] == "10:00 AM" and qc == [len(syms)]
+c.get("/api/stock-of-the-day"); assert len(qc) == 1                     # cached
+saved = S._load(); assert "cmp" not in saved["rows"][1]                  # live prices are never written into the saved list
 print("SOTD OK")

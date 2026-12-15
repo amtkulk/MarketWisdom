@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v111',
+    VERSION: 'v112',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.
@@ -3794,23 +3794,30 @@ const app = {
             return;
         }
         const td = 'padding:8px 8px;border-bottom:1px solid rgba(15,23,42,0.06);text-align:left;font-size:13px;vertical-align:top';
+        const rp = v => v !== null && v !== undefined ? '₹' + Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '—';
+        const pc = v => v > 0 ? 'var(--green)' : v < 0 ? 'var(--red)' : 'var(--text-secondary)';
+        const pp = v => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(2) + '%';
         const chip = f => '<span title="' + esc(f.label + ' #' + f.rank + ' of ' + f.of + (f.why ? ' · ' + f.why : '')) + '" style="display:inline-block;margin:0 4px 4px 0;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;background:rgba(79,70,229,0.08);color:var(--text-accent);white-space:nowrap">' + esc(f.label) + ' <span style="font-weight:500;color:var(--text-secondary)">#' + f.rank + '</span></span>';
         let h = '<div class="card" style="padding:16px 18px;margin-bottom:16px;border-color:rgba(234,179,8,0.45)">'
             + '<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:baseline">'
             + '<div class="section-title" style="margin:0">⭐ Stock of the Day</div>'
-            + '<span style="font-size:11.5px;color:var(--text-secondary)">Built ' + esc(d.built) + ' · shown until 11 PM · from ' + d.sources_ok + ' of ' + d.sources_total + ' scanners</span></div>'
+            + '<span style="font-size:11.5px;color:var(--text-secondary)">Built ' + esc(d.built) + ' · shown until 11 PM · from ' + d.sources_ok + ' of ' + d.sources_total + ' scanners' + (d.live_at ? ' · CMP ' + esc(d.live_at) : '') + '</span></div>'
             + '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;line-height:1.5">Stocks picked by the <b>most</b> of our scanners today (at least 2), strongest first' + (d.total_candidates > d.rows.length ? ' — top ' + d.rows.length + ' of ' + d.total_candidates : '') + '. Tap a name for its full overview.</div>';
         if (!d.rows.length) h += '<div style="padding:18px 4px;font-size:13px;color:var(--text-secondary)">No stock was picked by two or more scanners today.</div>';
         else {
             const nw = (box.clientWidth || 800) < 600;
-            h += '<div style="overflow-x:auto;margin-top:10px"><table style="width:100%;border-collapse:collapse' + (nw ? '' : ';min-width:560px') + '"><thead><tr style="font-size:11px;color:var(--text-secondary)"><th style="' + td + '">#</th><th style="' + td + '">Stock</th><th style="' + td + '">Found in</th>' + (nw ? '' : '<th style="' + td + '">Picked by</th>') + '<th style="' + td + ';text-align:right">Price</th></tr></thead><tbody>';
+            h += '<div style="overflow-x:auto;margin-top:10px"><table style="width:100%;border-collapse:collapse' + (nw ? '' : ';min-width:560px') + '"><thead><tr style="font-size:11px;color:var(--text-secondary)"><th style="' + td + '">#</th><th style="' + td + '">Stock</th><th style="' + td + '">Found in</th>' + (nw ? '' : '<th style="' + td + '">Picked by</th>') + '<th style="' + td + ';text-align:right">Open</th><th style="' + td + ';text-align:right">CMP</th>' + (nw ? '' : '<th style="' + td + ';text-align:right" title="Price when the scanners ran">Scan price</th>') + '</tr></thead><tbody>';
             d.rows.forEach(r => {
                 const dots = '<span style="letter-spacing:1px">' + '●'.repeat(r.hits) + '<span style="color:rgba(15,23,42,0.15)">' + '●'.repeat(Math.max(0, d.sources_total - r.hits)) + '</span></span>';
                 h += '<tr><td style="' + td + ';font-weight:800;color:var(--text-secondary)">' + r.rank + '</td>'
                     + '<td style="' + td + '"><a href="#" class="sotd-go" data-s="' + esc(r.symbol) + '" style="font-weight:800;color:var(--text-primary);text-decoration:none">' + esc(r.symbol) + '</a>' + this.stockLinks(r.symbol) + (r.name ? '<div style="font-size:11px;color:var(--text-secondary)">' + esc(r.name) + '</div>' : '') + (nw ? '<div style="margin-top:5px">' + r.found.map(chip).join('') + '</div>' : '') + '</td>'
                     + '<td style="' + td + ';white-space:nowrap"><b style="color:' + (r.hits >= 4 ? 'var(--green)' : r.hits === 3 ? '#a16207' : 'var(--text-primary)') + '">' + r.hits + ' of ' + d.sources_total + '</b><div style="font-size:11px;color:#eab308">' + dots + '</div></td>'
                     + (nw ? '' : '<td style="' + td + '">' + r.found.map(chip).join('') + '</td>')
-                    + '<td style="' + td + ';text-align:right;font-variant-numeric:tabular-nums">' + (r.price !== null && r.price !== undefined ? '₹' + Number(r.price).toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '—') + '</td></tr>';
+                    + '<td style="' + td + ';text-align:right;font-variant-numeric:tabular-nums">' + rp(r.open) + '</td>'
+                    + '<td style="' + td + ';text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap"><b>' + rp(r.cmp) + '</b>'
+                    + (r.chg_pct !== null && r.chg_pct !== undefined ? '<div style="font-size:11px;font-weight:700;color:' + pc(r.chg_pct) + '" title="Change since yesterday’s close">' + pp(r.chg_pct) + ' today</div>' : '')
+                    + (r.from_open_pct !== null && r.from_open_pct !== undefined ? '<div style="font-size:10.5px;color:' + pc(r.from_open_pct) + '" title="Change since today’s open">' + pp(r.from_open_pct) + ' from open</div>' : '') + '</td>'
+                    + (nw ? '' : '<td style="' + td + ';text-align:right;font-variant-numeric:tabular-nums;color:var(--text-secondary)">' + rp(r.price) + '</td>') + '</tr>';
             });
             h += '</tbody></table></div>';
         }
@@ -3819,6 +3826,9 @@ const app = {
             + (bad.length ? '<br>Left out today: ' + bad.map(s => esc(s.label) + ' — ' + esc(s.note || s.status)).join(' · ') : '')
             + '<br>#n = the stock\'s rank in that scanner. Master, Small/Mid and Micro Cap cover different company sizes, so a stock rarely appears in all seven. Not a buy recommendation — check each one.</div>';
         box.innerHTML = h + '</div>';
+        clearTimeout(this._sotdT);
+        const hm = (() => { const t = new Date(Date.now() + (330 + new Date().getTimezoneOffset()) * 60000); return t.getHours() * 60 + t.getMinutes(); })();
+        if (d.rows.length && hm >= 9 * 60 + 15 && hm <= 15 * 60 + 35) this._sotdT = setTimeout(() => { if (document.getElementById('sotd-box') && !document.hidden) this.renderStockOfDay(); else if (document.getElementById('sotd-box')) this._sotdT = setTimeout(() => this.renderStockOfDay(), 60000); }, 60000);
         box.querySelectorAll('.sotd-go').forEach(a => a.addEventListener('click', ev => {
             ev.preventDefault();
             const inp = document.getElementById('ovr-company'), btn = document.getElementById('btn-overview');
