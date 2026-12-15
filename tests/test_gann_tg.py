@@ -34,11 +34,13 @@ assert not ok and "9:16" in msg and not sent
 ok, msg = g.post(at(9, 16))
 assert ok and "25,989" in msg and len(sent) == 1, msg
 chat, text = sent[0]
-assert chat == "@c" and "Gyaan Levels — Tue 15 Dec 2026" in text and "<pre>" in text
-for lv in ("26,245", "26,569", "26,897", "25,921", "25,601", "25,281"):
-    assert lv in text, lv
-assert text.index("R3") < text.index("R1") < text.index("Open") < text.index("S1") < text.index("S3")
-assert "+256" in text and "−68" in text, text
+assert chat == "@c" and "Angle Levels" in text and "Tue 15 Dec 2026" in text and "<pre>" in text
+import math
+root = math.sqrt(25989.15)
+for a in (45, 90, 180, 360):
+    assert "{:,}".format(round((root + a / 360) ** 2)) in text and "{:,}".format(round((root - a / 360) ** 2)) in text, a
+assert g.angle_levels(25989.15)[-1] == (360, round((root + 1) ** 2), round((root - 1) ** 2))
+assert text.index("R 360") < text.index("R  45") < text.index("Open") < text.index("S  45") < text.index("S 360")
 assert not g.due(at(9, 20))
 ok, msg = g.post(at(9, 20))
 assert not ok and "Already" in msg and len(sent) == 1

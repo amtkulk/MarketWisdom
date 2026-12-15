@@ -1,4 +1,5 @@
-"""Gyaan levels (Gann Square of 9) from Nifty's opening price, posted to the Telegram channel at 9:16 AM.
+"""Gann Square of 9 angle levels from Nifty's opening price, posted to the Telegram channel at 9:16 AM.
+(The message uses angle_levels(); the older Gyaan ladder, levels(), is kept for reference.)
 
 Same ladder the Nifty page used: level(k) = k² when k is odd, k² + 1 when k is even
 (…, 25281, 25601, 25921, 26245, 26569, …). The 3 levels above today's open are resistance,
@@ -68,22 +69,33 @@ def _fmt(v):
     return "{:,.0f}".format(v) if float(v).is_integer() else "{:,.2f}".format(v)
 
 
+ANGLES = (45, 90, 135, 180, 225, 270, 315, 360)
+
+
+def angle_levels(open_px):
+    """Gann Square of 9 angle levels, same as the Nifty page: (√open ± angle/360)², rounded.
+    [(angle, resistance, support)], 90/180/270/360 are the stronger cardinal angles."""
+    root = math.sqrt(open_px)
+    return [(a, round((root + a / 360) ** 2), round((root - a / 360) ** 2)) for a in ANGLES]
+
+
 def message(open_px, day, src=None):
     import telegram_push as tg
-    g = levels(open_px)
+    lv = angle_levels(open_px)
     rows = []
-    for i, lv in reversed(list(enumerate(g["above"], 1))):
-        d = lv - open_px
-        rows.append("🔴 %-5s%9s  +%-4d (+%.2f%%)" % ("R%d" % i, _fmt(lv), round(d), d / open_px * 100))
-    rows.append("🟣 %-5s%9s" % ("Open", _fmt(open_px)))
-    for i, lv in enumerate(reversed(g["below"]), 1):
-        d = lv - open_px
-        rows.append("🟢 %-5s%9s  −%-4d (−%.2f%%)" % ("S%d" % i, _fmt(lv), round(-d), -d / open_px * 100))
-    lines = ["🧘 <b>Nifty Gyaan Levels — %s</b>" % day.strftime("%a %d %b %Y"),
-             "Gann Square of 9 from today’s open <b>%s</b>" % tg.esc(_fmt(open_px)),
+    for a, r, _ in reversed(lv):
+        d = r - open_px
+        rows.append("🔴 R %3d°%s %8s  +%-4d" % (a, "★" if a % 90 == 0 else " ", _fmt(r), round(d)))
+    rows.append("🟣 Open    %9s" % _fmt(open_px))
+    for a, _, sp in lv:
+        d = open_px - sp
+        rows.append("🟢 S %3d°%s %8s  −%-4d" % (a, "★" if a % 90 == 0 else " ", _fmt(sp), round(d)))
+    lines = ["📐 <b>Nifty Gann Square of 9 — Angle Levels</b>",
+             "%s · from today’s open <b>%s</b>" % (day.strftime("%a %d %b %Y"), tg.esc(_fmt(open_px))),
              "",
              "<pre>" + tg.esc("\n".join(rows)) + "</pre>",
-             "Resistance (R) above, support (S) below. A decisive move through a level often runs to the next one.",
+             "R = resistance above the open, S = support below. ★ 90°/180°/270°/360° are the stronger (cardinal) angles. "
+             "A decisive move through a level often runs to the next one.",
              "",
              "<i>Mechanical levels for learning — not investment advice.</i>",
              "📊 marketwisdom.co.in"]
@@ -93,7 +105,7 @@ def message(open_px, day, src=None):
 def _sent():
     try:
         from database import get_screener_results
-        d, _ = get_screener_results("tg_gann_sent")
+        d, _ = get_screener_results("tg_gann_angle_sent")
         return d if isinstance(d, dict) else {}
     except Exception:
         return {}
@@ -103,7 +115,7 @@ def _mark(day, info):
     from database import save_screener_results
     d = {k: v for k, v in _sent().items() if k >= (day - dt.timedelta(days=7)).isoformat()}
     d[day.isoformat()] = info
-    save_screener_results("tg_gann_sent", d)
+    save_screener_results("tg_gann_angle_sent", d)
 
 
 def _beat(ok, note):
