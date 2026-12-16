@@ -51,4 +51,17 @@ assert c.get("/api/radar/analyze?symbol=NIFTY").status_code in (401, 403)
 A.current_user = lambda: {"email": "a@b.c", "name": "A", "is_admin": True}; A._session_user = A.current_user; A._has_consent = lambda e: True
 j = c.get("/api/radar/analyze?symbol=NIFTY").get_json(); assert j["symbol"] == "NIFTY" and j["strategies"], j.get("error")
 j = c.get("/api/radar/analyze?symbol=NOPE").get_json(); assert "error" in j
+# Nifty page: open interest only (no strategies / margin), signed-in users, shared 1-minute cache
+A.current_user = lambda: {"email": "u@b.c", "name": "U", "is_admin": False}; A._session_user = A.current_user
+j = c.get("/api/nifty/oi-chain").get_json()
+assert j["chain"] and j["atm"] and "strategies" not in j and j["support"] <= j["atm"] <= j["resistance"] + 1e9, j.get("error")
+assert {"lots", "chg_lots", "iv", "delta", "theta", "vega", "label"} <= set(j["chain"][0]["ce"]), j["chain"][0]["ce"].keys()
+calls = []
+_an = O.analyze
+O.analyze = lambda *a, **k: (calls.append(k), _an(*a, **k))[1]
+O._oi_cache.clear()
+c.get("/api/nifty/oi-chain"); c.get("/api/nifty/oi-chain")
+assert calls == [{"oi_only": True}], calls
+A.current_user = lambda: None; A._session_user = A.current_user
+assert c.get("/api/nifty/oi-chain").status_code == 401
 print("RADAR OK")

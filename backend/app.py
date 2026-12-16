@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v113"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v114"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -4496,6 +4496,19 @@ def api_sector_pulse():
     import sector_pulse
     try:
         return jsonify(sector_pulse.view())
+    except Exception as e:
+        return jsonify({"error": str(e)[:200]}), 200
+
+
+@app.route("/api/nifty/oi-chain")
+def api_nifty_oi_chain():
+    """Open interest by strike (Nifty Analysis page, any signed-in user; shared 1-minute cache)."""
+    if not current_user():
+        return jsonify({"error": "Please sign in first."}), 401
+    import options_radar
+    exp = (request.args.get("expiry") or "").strip()[:10] or None
+    try:
+        return jsonify(options_radar.oi_chain("NIFTY", exp))
     except Exception as e:
         return jsonify({"error": str(e)[:200]}), 200
 

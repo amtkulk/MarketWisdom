@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v113',
+    VERSION: 'v114',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.
@@ -5003,6 +5003,7 @@ const app = {
                  </div>
             </div>
             <div id="sd2-box" style="margin-top:16px"></div>
+            <div id="oichain-box" style="margin-top:16px"></div>
         `;
 
         const load = async () => {
@@ -5265,6 +5266,50 @@ const app = {
         this.renderOiWriters();
         this.renderOiStrikes();                     // its own section: loads independently of the rest of the page
         this.renderSd2();
+        this.renderOiChain();
+    },
+
+    // ── Open interest by strike (same chart as the Options Strategy Radar), bottom of the Nifty page ──
+    renderOiChain() {
+        const box = document.getElementById('oichain-box'); if (!box) return;
+        const seq = this._navSeq;
+        const st = this._oic = this._oic || { expiry: null };
+        box.innerHTML = '<div class="card" style="padding:22px;text-align:center;color:var(--text-secondary)"><span class="spinner"></span> Loading open interest by strike…</div>';
+        const load = async () => {
+            if (!document.getElementById('oichain-box') || this._navSeq !== seq) return clearInterval(this._oicTimer);
+            let d;
+            try {
+                const r = await fetch(API_BASE_URL + '/nifty/oi-chain' + (st.expiry ? '?expiry=' + st.expiry : ''), { cache: 'no-store', headers: api._authH() });
+                d = await r.json();
+            } catch (e) { d = { error: e.message }; }
+            if (!document.getElementById('oichain-box')) return;
+            if (d.error && st.last) return;                         // a failed refresh keeps the last chart
+            draw(d);
+        };
+        const draw = (d) => {
+            const el = document.getElementById('oichain-box'); if (!el) return;
+            if (d.error || !d.chain) { el.innerHTML = '<div class="card" style="padding:16px;color:var(--text-secondary);font-size:13px">📊 Open interest by strike: ' + (d.error || 'not available right now') + '</div>'; return; }
+            const W = st.w = st.w || Object.create(Radar);          // its own copy of the Radar chart code, so the Radar page's state is untouched
+            W.data = d;
+            const exps = (d.expiries || []).slice(0, 4);
+            const ex = '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 8px">' + exps.map(x => '<button class="oic-exp" data-x="' + x + '" style="padding:4px 10px;border-radius:14px;font-size:12px;cursor:pointer;border:1px solid ' + (x === d.expiry ? 'var(--text-accent);color:var(--text-accent);font-weight:800' : 'var(--border-color);color:var(--text-secondary)') + ';background:var(--bg-card)">' + W.dS(x) + '</button>').join('')
+                + '<span style="font-size:11.5px;color:var(--text-secondary);margin-left:6px">Nifty ' + W.n(d.spot) + ' · PCR ' + (d.pcr === null ? '—' : d.pcr) + ' · support ' + W.n(d.support, 0) + ' · resistance ' + W.n(d.resistance, 0) + ' · updated ' + (d.updated || '').split(', ').pop() + ' · refreshes every minute</span></div>';
+            el.innerHTML = W.chainHtml(d).replace('<div id="rd-oic"', ex + '<div id="rd-oic"');
+            el.querySelectorAll('.rd-oir').forEach(b => b.addEventListener('click', () => { W.oiRange = +b.dataset.k; draw(st.last); }));
+            el.querySelectorAll('.rd-oiv').forEach(b => b.addEventListener('click', () => { W.oiView = b.dataset.k; draw(st.last); }));
+            el.querySelectorAll('.oic-exp').forEach(b => b.addEventListener('click', () => { st.expiry = b.dataset.x; st.last = null; load(); }));
+            st.last = d;
+            W.drawOi();
+        };
+        this.need('radar.js').then(() => {
+            if (this._navSeq !== seq) return;
+            load();
+            clearInterval(this._oicTimer);
+            this._oicTimer = setInterval(() => {
+                const t = new Date(Date.now() + (330 + new Date().getTimezoneOffset()) * 60000), hm = t.getHours() * 60 + t.getMinutes();
+                if (!document.hidden && hm >= 9 * 60 + 15 && hm <= 15 * 60 + 35) load();
+            }, 60000);
+        }).catch(() => { box.innerHTML = ''; });
     },
 
     // ── SD2: intraday short strangle at twice the opening straddle (bottom of the Nifty page) ──

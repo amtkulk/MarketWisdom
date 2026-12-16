@@ -226,7 +226,7 @@ def _prev_oi(sym, expiry):
     return {}
 
 
-def analyze(sym, expiry=None, lite=False):
+def analyze(sym, expiry=None, lite=False, oi_only=False):
     import angel
     import fo_bhav
     sym = (sym or "NIFTY").upper().strip()
@@ -276,7 +276,7 @@ def analyze(sym, expiry=None, lite=False):
     straddle = (grid[atm]["CE"]["mid"] or 0) + (grid[atm]["PE"]["mid"] or 0)
 
     term_iv = None
-    if not lite and monthly and monthly != near:
+    if not lite and not oi_only and monthly and monthly != near:
         try:
             s2, _, g2 = load_chain(sym, monthly, 3)
             T2 = _years_to(monthly, n)
@@ -303,6 +303,12 @@ def analyze(sym, expiry=None, lite=False):
     if prev:
         w_ce = sum(grid[k]["CE"]["oi"] - (prev.get(k) or [0, 0])[0] for k in near_k if k in prev)
         w_pe = sum(grid[k]["PE"]["oi"] - (prev.get(k) or [0, 0])[1] for k in near_k if k in prev)
+
+    if oi_only:                                         # just the open-interest picture (Nifty Analysis page)
+        return {"symbol": sym, "spot": round(spot, 2), "expiry": near, "expiries": exps[:8], "lot": lot, "is_index": is_index,
+                "atm": atm, "pcr": pcr, "support": sup, "support2": sup2, "resistance": res, "resistance2": res2,
+                "chain": _chain_view(grid, strikes, spot, prev, F, T, lot, smile, atm_iv),
+                "updated": n.strftime("%d %b %Y, %I:%M %p")}
 
     closes = [] if lite and not is_index else daily_closes(sym)
     trend = {"available": False}
@@ -676,6 +682,27 @@ def get(sym, expiry=None, force=False):
         for k in sorted(_cache, key=lambda k: _cache[k][0])[:20]:
             _cache.pop(k, None)
     return out
+
+
+_oi_cache = {}
+_oi_lock = threading.Lock()
+
+
+def oi_chain(sym="NIFTY", expiry=None, ttl=60):
+    """Open interest by strike for the Nifty page: one shared build at most every minute per expiry."""
+    key = (sym, expiry)
+    c = _oi_cache.get(key)
+    if c and time.time() - c[0] < ttl:
+        return c[1]
+    with _oi_lock:
+        c = _oi_cache.get(key)
+        if c and time.time() - c[0] < ttl:
+            return c[1]
+        out = analyze(sym, expiry, oi_only=True)
+        _oi_cache[key] = (time.time(), out)
+        if len(_oi_cache) > 10:
+            _oi_cache.pop(min(_oi_cache, key=lambda k: _oi_cache[k][0]), None)
+        return out
 
 
 def screener_list():
