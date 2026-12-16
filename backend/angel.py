@@ -56,7 +56,7 @@ MCX_LOT_FALLBACK = {"GOLD": 100, "GOLDM": 10, "GOLDTEN": 1, "GOLDGUINEA": 1, "GO
 
 _lock = threading.RLock()
 _quote_lock = threading.Lock()
-_sess = {"jwt": None, "at": 0.0, "fail_at": 0.0, "fails": 0, "error": None, "last_ok": None}
+_sess = {"jwt": None, "at": 0.0, "fail_at": 0.0, "fails": 0, "error": None, "last_ok": None, "relogin_at": 0.0, "limited_at": 0.0}
 _qcache = {}                # (exch, token) → (time, data)
 _last_quote = [0.0]
 
@@ -115,9 +115,25 @@ class AngelError(RuntimeError):
     pass
 
 
-def _auth_failed(d):
+def _rate_limited(d):
     msg = (str(d.get("message", "")) + " " + str(d.get("errorcode", ""))).lower()
-    return d.get("_http") in (401, 403) or "token" in msg or "ag8001" in msg or "ag8002" in msg or "ag8003" in msg
+    return "access rate" in msg or ("exceed" in msg and "rate" in msg) or "too many" in msg or d.get("_http") == 429
+
+
+def _auth_failed(d):
+    """True only for a genuinely expired or invalid session. Angel also answers 403 when it is
+    rate-limiting or when its firewall blocks a request; logging in again then makes things worse
+    (repeated logins get the login itself blocked), so those are NOT treated as auth failures."""
+    if _rate_limited(d):
+        return False
+    msg = (str(d.get("message", "")) + " " + str(d.get("errorcode", ""))).lower()
+    if "non-json" in msg:
+        return False
+    return (d.get("_http") == 401 or any(c in msg for c in ("ag8001", "ag8002", "ag8003"))
+            or "invalid token" in msg or "token expired" in msg or "token is expired" in msg or "invalid session" in msg)
+
+
+RELOGIN_GAP = 5 * 60        # a forced re-login at most once every 5 minutes
 
 
 def login(force=False):
@@ -145,9 +161,13 @@ def login(force=False):
 def _call(path, body):
     jwt = login()
     d = _post(path, body, jwt)
-    if not d.get("status") and _auth_failed(d):
+    if not d.get("status") and _auth_failed(d) and time.time() - _sess.get("relogin_at", 0.0) > RELOGIN_GAP:
+        _sess["relogin_at"] = time.time()
         d = _post(path, body, login(force=True))
     if not d.get("status"):
+        if _rate_limited(d) or (d.get("_http") == 403 and "non-json" in str(d.get("message", "")).lower()):
+            _sess["limited_at"] = time.time()
+            raise AngelError("Angel One is limiting requests right now (HTTP %s) — trying again shortly" % d.get("_http"))
         raise AngelError("Angel One: %s" % (d.get("message") or d.get("errorcode") or "request failed"))
     _sess["last_ok"] = now_ist().strftime("%d %b %H:%M:%S")
     return d.get("data")

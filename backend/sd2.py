@@ -27,7 +27,7 @@ R = 0.065
 T_STRADDLE, T_ENTRY, T_EXIT = dt.time(9, 16), dt.time(9, 20), dt.time(15, 0)
 CHUNK_DAYS = 28
 _lock = threading.Lock()
-_state = {"bt_running": False, "bt_err": None, "started": False}
+_state = {"bt_running": False, "bt_err": None, "started": False, "last_try": None}
 
 
 def now_ist():
@@ -562,7 +562,11 @@ def view():
         elif n.time() < dt.time(9, 21):
             out["today"] = {"day": today.isoformat(), "status": "waiting", "message": "Today's strikes are worked out at 9:16–9:20 AM and shown here from about 9:25 AM."}
         else:
-            out["today"] = {"day": today.isoformat(), "status": "waiting", "message": "Today's trade hasn't been recorded yet. It updates at about 9:25 AM and 3:05 PM."}
+            lt = _state.get("last_try") or {}
+            why = (" Last try at %s: %s. Trying again every 2 minutes — the 9:16 and 9:20 prices are read back from Angel's "
+                   "minute history, so the trade is still recorded correctly once Angel answers." % (lt["at"], lt["error"])
+                   if lt.get("day") == today.isoformat() and lt.get("error") else " It updates at about 9:25 AM and 3:05 PM.")
+            out["today"] = {"day": today.isoformat(), "status": "pending", "message": "Today's trade hasn't been recorded yet." + why}
     else:
         out["today"] = {"day": today.isoformat(), "status": "holiday", "message": "No trading today."}
     out["real"] = [r for r in live_records(n) if r.get("status") == "closed"]
@@ -645,7 +649,15 @@ def _loop():
                 want = "closed" if n.time() >= dt.time(15, 1) else "open"
                 if st != "closed" and st != want:
                     with _lock:
-                        r = build_day(n.date(), n)
+                        try:
+                            r = build_day(n.date(), n)
+                        except Exception as e:
+                            _state["last_try"] = {"day": n.date().isoformat(), "at": n.strftime("%I:%M %p"), "error": str(e)[:200]}
+                            _forget_view()
+                            raise
+                    _state["last_try"] = {"day": n.date().isoformat(), "at": n.strftime("%I:%M %p"),
+                                          "error": None if r.get("status") in ("open", "closed", "set") else (r.get("message") or r.get("status"))}
+                    _forget_view()
                     if r.get("status") in ("open", "closed"):
                         _beat(True, "%s · sell %s CE / %s PE%s" % (r["status"], r.get("ce_strike"), r.get("pe_strike"),
                                                                   (" · P&L ₹%s" % r.get("net")) if r.get("status") == "closed" else ""))

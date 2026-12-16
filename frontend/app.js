@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v112',
+    VERSION: 'v113',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.
@@ -5308,7 +5308,7 @@ const app = {
 
         const todayHtml = (t) => {
             if (!t) return '';
-            const chip = { waiting: ['⏳ Waiting for 9:16 AM', '#64748b'], set: ['📐 Strikes set — selling at 9:20 AM', '#2563eb'], open: ['🟢 Trade open — exit 3:00 PM', '#16a34a'],
+            const chip = { waiting: ['⏳ Waiting for 9:16 AM', '#64748b'], pending: ['⚠️ Not recorded yet', '#b45309'], set: ['📐 Strikes set — selling at 9:20 AM', '#2563eb'], open: ['🟢 Trade open — exit 3:00 PM', '#16a34a'],
                            closed: ['✅ Closed at 3:00 PM', '#7c3aed'], holiday: ['Market holiday', '#64748b'], no_data: ['No data yet', '#b45309'], error: ['Error', '#dc2626'] }[t.status] || [t.status, '#64748b'];
             let h = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:14px 0 8px">'
                 + '<div style="font-weight:800;font-size:14.5px">Today' + (t.day ? ' · ' + dS(t.day) : '') + (t.expiry ? ' <span style="font-weight:600;font-size:12px;color:var(--text-secondary)">· expiry ' + dS(t.expiry) + (t.lot ? ' · lot ' + t.lot : '') + '</span>' : '') + '</div>'

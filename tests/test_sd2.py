@@ -37,6 +37,7 @@ angel._master.update(date="x", eq={}, idx={"NIFTY 50": "99926000", "INDIA VIX": 
                      tok=angel._tok_index(fo), mtok={}, loaded_at="t", error=None)
 angel.load_master = lambda force=False: angel._master
 angel.configured = lambda: True
+angel.expiries = lambda sym, today=None: [EXP]                 # the real one drops expiries before the real today
 
 
 def nifty_at(d, hm):
