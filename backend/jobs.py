@@ -28,6 +28,8 @@ JOBS = {
     "mf_board": ("Mutual funds — top funds by category", 26 * 60, "7:00 AM daily"),
     "tg_gann": ("Gann angle levels → Telegram", 70 * 60, "9:16 AM on trading days"),
     "tg_weekend": ("Weekend wrap → Telegram", 8 * 24 * 60, "12:00 PM Saturday and Sunday"),
+    "ml_train": ("Market Brain — ML model retrain", 70 * 60, "every evening after the daily prices"),
+    "ml_history": ("Market Brain — daily history snapshot", 70 * 60, "3:40 PM on trading days"),
 }
 MARKET_ONLY = {"oi_writers", "paper_orders"}
 DAYTIME_ONLY = {"ipo", "tg_global"}

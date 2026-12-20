@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v118"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v119"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -4433,6 +4433,35 @@ try:
     _gann.ensure_started()
 except Exception as _e:
     print(f"[Gyaan] start: {_e}")
+
+
+# ── Market Brain (machine learning on our own data; admins only for now) ──
+@app.route("/api/ml/brain")
+def api_ml_brain():
+    u = current_user()
+    if not u or not u.get("is_admin"):
+        return jsonify({"error": "Admins only."}), 403
+    import ml_brain
+    try:
+        return jsonify(ml_brain.view())
+    except Exception as e:
+        return jsonify({"error": str(e)[:200]}), 200
+
+
+@app.route("/api/ml/retrain", methods=["POST"])
+def api_ml_retrain():
+    u = current_user()
+    if not u or not u.get("is_admin"):
+        return jsonify({"error": "Admins only."}), 403
+    import ml_brain
+    return jsonify({"started": ml_brain.retrain_bg()})
+
+
+try:
+    import ml_brain as _ml
+    _ml.ensure_started()
+except Exception as _e:
+    print(f"[ML] start: {_e}")
 
 
 # ── Ask MarketWisdom (AI agent over our own data; admins only for now) ──
