@@ -27,6 +27,7 @@ JOBS = {
     "sd2": ("Nifty SD2 strangle record", 70 * 60, "9:21 AM and 3:01 PM on trading days"),
     "mf_board": ("Mutual funds — top funds by category", 26 * 60, "7:00 AM daily"),
     "tg_gann": ("Gann angle levels → Telegram", 70 * 60, "9:16 AM on trading days"),
+    "tg_weekend": ("Weekend wrap → Telegram", 8 * 24 * 60, "12:00 PM Saturday and Sunday"),
 }
 MARKET_ONLY = {"oi_writers", "paper_orders"}
 DAYTIME_ONLY = {"ipo", "tg_global"}

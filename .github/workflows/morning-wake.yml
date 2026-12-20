@@ -10,6 +10,7 @@ on:
     - cron: "33,41 3 * * *"
     - cron: "20,28 6,9,12,15,17 * * *"
     - cron: "46 3 * * 1-5"         # 9:16 AM IST — Gyaan levels to Telegram
+    - cron: "32 6 * * 0,6"         # 12:02 PM IST Sat/Sun — weekend wrap to Telegram
     - cron: "55 3 * * 1-5"         # 9:25 AM IST — SD2 strangle entry recorded
     - cron: "36 9 * * 1-5"         # 3:06 PM IST — SD2 strangle exit recorded
   workflow_dispatch: {}
