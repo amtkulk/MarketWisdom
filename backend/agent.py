@@ -373,7 +373,7 @@ def answer(question, history=None, n=None):
                     res = run_tool(fc.name, args)
                     steps.append({"tool": fc.name, "args": args, "ok": "error" not in res})
                     parts.append(types.Part.from_function_response(name=fc.name, response=res))
-                convo.append(types.Content(role="tool", parts=parts))
+                convo.append(types.Content(role="user", parts=parts))          # Gemini wants function results as role "user"
             convo.append(types.Content(role="user", parts=[types.Part.from_text(text="Now answer the question from the data above.")]))
             resp = _generate(client, model, convo, final_cfg)
             text = (resp.text or "").strip()
@@ -413,7 +413,8 @@ def ask(user, question, history=None):
     except Exception as e:
         _refund(user, day)
         _log({"at": now_ist().strftime("%d %b %H:%M"), "user": user.get("email"), "q": q[:300], "error": str(e)[:200]})
-        return 200, {"error": "Sorry — %s Your question wasn't counted." % str(e)[:200], "remaining": remaining(user, day), "limit": limit_for(user)}
+        msg = ("Sorry — %s" % str(e)[:300]) if user.get("is_admin") else "Sorry — the AI service had a problem. Please try again in a minute."
+        return 200, {"error": msg + " Your question wasn't counted.", "remaining": remaining(user, day), "limit": limit_for(user)}
 
 
 def _refund(user, day):

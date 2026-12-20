@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v117',
+    VERSION: 'v118',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.

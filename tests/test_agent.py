@@ -35,7 +35,8 @@ class FakeResp:
         self.candidates = [types.SimpleNamespace(content=gt.Content(role="model", parts=[gt.Part.from_function_call(name=f.name, args=f.args) for f in (fcs or [])] or [gt.Part.from_text(text=text or "")]))]
 def fake_generate(client, model, contents, config):
     calls.append((model, len(contents), bool(config.tools)))
-    tool_msgs = [c for c in contents if c.role == "tool"]
+    assert all(c.role in ("user", "model") for c in contents), [c.role for c in contents]     # the only roles Gemini accepts
+    tool_msgs = [c for c in contents if c.role == "user" and c.parts and getattr(c.parts[0], "function_response", None)]
     if not tool_msgs:
         return FakeResp(fcs=[types.SimpleNamespace(name="get_stock", args={"symbol": "STK05"}), types.SimpleNamespace(name="get_market_mood", args={})])
     got = tool_msgs[-1].parts[0].function_response.response
