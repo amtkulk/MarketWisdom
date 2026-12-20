@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v116"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v117"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -4433,6 +4433,38 @@ try:
     _gann.ensure_started()
 except Exception as _e:
     print(f"[Gyaan] start: {_e}")
+
+
+# ── Ask MarketWisdom (AI agent over our own data; admins only for now) ──
+@app.route("/api/agent/status")
+def api_agent_status():
+    import agent
+    u = current_user()
+    if not u or not agent.allowed(u):
+        return jsonify({"allowed": False}), 403
+    return jsonify(agent.status(u))
+
+
+@app.route("/api/agent/ask", methods=["POST"])
+def api_agent_ask():
+    import agent
+    u = current_user()
+    if not u:
+        return jsonify({"error": "Please sign in first."}), 401
+    body = request.get_json(silent=True) or {}
+    hist = body.get("history") if isinstance(body.get("history"), list) else []
+    code, out = agent.ask(u, str(body.get("question") or ""), hist)
+    return jsonify(out), code
+
+
+@app.route("/api/agent/log")
+def api_agent_log():
+    u = current_user()
+    if not u or not u.get("is_admin"):
+        return jsonify({"error": "Admins only."}), 403
+    from database import get_screener_results as _gsr
+    d, _ = _gsr("agent_log")
+    return jsonify({"log": list(reversed(d or []))[:100]})
 
 
 # ── Weekend market wrap → Telegram (12 PM Saturday and Sunday) ──
