@@ -807,7 +807,7 @@ def _loop():
             st = _load()
             if time.time() - (st.get("updated_ts") or 0) >= REFRESH_EVERY - 30:
                 _safe(refresh)
-            if n.time() >= dt.time(9, 15):
+            if n.time() >= dt.time(9, 15) and n.weekday() < 5:          # no channel posts on weekends
                 _safe(telegram_digest)
         time.sleep(300)
 

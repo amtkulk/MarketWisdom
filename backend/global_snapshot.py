@@ -1,5 +1,6 @@
-"""Global market snapshot posted to the Telegram channel at fixed times every day (IST):
-6:00 AM, 8:00 AM, 9:13 AM, 12:00 PM, 3:00 PM, 6:00 PM, 9:00 PM and 11:00 PM.
+"""Global market snapshot posted to the Telegram channel at fixed times, Monday to Friday (IST):
+6:00 AM, 8:00 AM, 9:13 AM, 12:00 PM, 3:00 PM, 6:00 PM, 9:00 PM and 11:00 PM. Nothing on Saturday or Sunday.
+Order: Dow & Nasdaq futures, Asia, commodities, currencies, Europe, then the US markets.
 
 Uses the same data as the Global Market page (/api/global_market). Each slot is posted once a day;
 what was sent is kept in the database, so a restart never posts twice. If the server was asleep at a
@@ -13,6 +14,7 @@ import time
 
 SLOTS = ((6, 0), (8, 0), (9, 13), (12, 0), (15, 0), (18, 0), (21, 0), (23, 0))
 LATE_OK = 45            # minutes
+FUTURES = ("Dow Futures", "Nasdaq Futures")         # shown first, in this order
 TITLES = {
     (6, 0): "🌅 Good morning — how the world closed overnight",
     (8, 0): "☕ Before the Indian open — Asia is trading",
@@ -64,9 +66,18 @@ def message(data, slot):
     from telegram_push import esc
     n = now_ist()
     lines = ["<b>%s</b>" % TITLES.get(slot, "🌍 Global markets"), "🕐 %s IST" % n.strftime("%d %b, %I:%M %p").replace(" 0", " "), ""]
-    for key, head, limit in (("us", "🇺🇸 US", 5), ("europe", "🇪🇺 Europe", 4), ("asia", "🌏 Asia", 6),
-                             ("commodities", "🛢️ Commodities", 5), ("currencies", "💱 Currencies", 4)):
-        rows = [x for x in (_row(d) for d in (data.get(key) or [])[:limit]) if x]
+    us = data.get("us") or []
+    fut = [d for d in us if "futures" in str(d.get("name", "")).lower()]
+    sections = (
+        ("🇺🇸 US futures", [d for name in FUTURES for d in fut if d.get("name") == name]),
+        ("🌏 Asia", (data.get("asia") or [])[:6]),
+        ("🛢️ Commodities", (data.get("commodities") or [])[:5]),
+        ("💱 Currencies", (data.get("currencies") or [])[:4]),
+        ("🇪🇺 Europe", (data.get("europe") or [])[:4]),
+        ("🇺🇸 US markets", [d for d in us if d not in fut][:5]),
+    )
+    for head, items in sections:                    # order asked for by the site owner
+        rows = [x for x in (_row(d) for d in items) if x]
         if rows:
             lines.append("<b>%s</b>" % head)
             lines += rows
@@ -126,6 +137,8 @@ def _mark(day, slot):
 def due(n=None, sent=None):
     """The slot to post now, if any."""
     n = n or now_ist()
+    if n.weekday() >= 5:                            # no scheduled posts on Saturday or Sunday
+        return None
     sent = _sent() if sent is None else sent
     done = set(sent.get(n.date().isoformat(), []))
     for h, m in SLOTS:

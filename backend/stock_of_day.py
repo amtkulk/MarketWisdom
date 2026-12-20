@@ -161,7 +161,7 @@ def _post_telegram(doc):
     """Post the list to the Telegram channel (once a day, when configured)."""
     try:
         import telegram_push as tg
-        if not doc.get("rows") or not tg.configured("channel"):
+        if not doc.get("rows") or not tg.configured("channel") or now_ist().weekday() >= 5:     # no channel posts on weekends
             return
         lines = ["⭐ <b>Stock of the Day</b> · %s" % tg.esc(doc["built"]), "Stocks picked by the most of our scanners:", ""]
         for r in doc["rows"][:10]:

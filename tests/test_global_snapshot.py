@@ -29,4 +29,19 @@ assert chat == "@ch" and silent and "Good morning" in text and "<b>6,012.34</b> 
 assert "🔴 Nikkei 225" in text and "Fed &lt;holds&gt; rates" in text and "USD/INR" in text, text
 NOW[0] = dt.datetime(2026, 12, 14, 21, 0); assert G.due() == (21, 0)
 assert all(G.due(dt.datetime(2026, 12, 14, h, m), {}) == (h, m) for h, m in G.SLOTS)
+# weekends: nothing scheduled on Saturday or Sunday, back on Monday
+assert all(G.due(dt.datetime(2026, 12, d, h, m), {}) is None for d in (19, 20) for h, m in G.SLOTS)
+assert G.due(dt.datetime(2026, 12, 21, 6, 0), {}) == (6, 0)
+# order: Dow & Nasdaq futures, Asia, commodities, currencies, Europe, US markets
+FULL = {"us": [{"name": n, "price": 100 + i, "pct": 0.1} for i, n in enumerate(["Dow Jones", "S&P 500", "Nasdaq", "Russell 2000", "S&P Futures", "Nasdaq Futures", "Dow Futures", "VIX (Volatility)"])],
+        "asia": [{"name": "Nikkei 225", "price": 1, "pct": 0.1}], "commodities": [{"name": "Gold", "price": 1, "pct": 0.1}],
+        "currencies": [{"name": "USD / INR", "price": 1, "pct": 0.1}], "europe": [{"name": "DAX (Germany)", "price": 1, "pct": 0.1}], "movers": [], "news": []}
+t = G.message(FULL, (8, 0))
+heads = ["<b>🇺🇸 US futures", "<b>🌏 Asia", "<b>🛢️ Commodities", "<b>💱 Currencies", "<b>🇪🇺 Europe", "<b>🇺🇸 US markets"]
+pos = [t.index(h) for h in heads]
+assert pos == sorted(pos), list(zip(heads, pos))
+assert t.index("Dow Futures") < t.index("Nasdaq Futures") < t.index("<b>🌏 Asia") and "S&P Futures" not in t
+um = t[t.index("US markets"):]
+assert "Dow Jones" in um and "VIX" in um and "Futures" not in um and "Russell 2000" in um, um
+print(t)
 print("GLOBAL SNAPSHOT OK")
