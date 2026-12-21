@@ -176,6 +176,26 @@ def oi_activity(day):
             "pcr": d.get("pcr"), "support": d.get("support"), "resistance": d.get("resistance")}
 
 
+def writers(day):
+    """The Nifty page's 'Option writers — calls vs puts (ATM ± 2)' numbers for today, weekly and monthly."""
+    import oi_writers
+    out = {}
+    for which in ("weekly", "monthly"):
+        v = oi_writers.view("NIFTY", which, day=day.isoformat())
+        if v.get("empty") or v.get("day") != day.isoformat() or not v.get("ce_writing"):
+            continue
+        out[which] = {"expiry": v.get("expiry"), "calls": v["ce_writing"][-1], "puts": v["pe_writing"][-1], "ratio": v.get("pcr_change"),
+                      "atm": v.get("atm"), "text": (v.get("reading") or {}).get("text"), "same": v.get("same_contract"), "updated": v.get("updated")}
+    return out or None
+
+
+def _lakh(v):
+    """Same style as the Nifty page: +323 L, +79.3 L, +4.25 L."""
+    a = abs(v)
+    s = ("%.0f" if a >= 1e7 else "%.1f" if a >= 1e5 else "%.2f") % (a / 1e5)
+    return ("+" if v > 0 else "−" if v < 0 else "") + s + " L"
+
+
 # ── 5. currency ───────────────────────────────────────────────────────────
 
 def usd_inr():
@@ -193,7 +213,7 @@ def build(n=None):
     day = n.date()
     out = {"day": day.isoformat(), "built": n.strftime("%I:%M %p"), "errors": {}}
     for key, fn in (("fii", lambda: fii_dii(day)), ("idx", index_moves), ("movers", nifty50_movers),
-                    ("oi", lambda: oi_activity(day)), ("inr", usd_inr)):
+                    ("writers", lambda: writers(day)), ("oi", lambda: oi_activity(day)), ("inr", usd_inr)):
         try:
             out[key] = fn()
         except Exception as e:
@@ -259,7 +279,28 @@ def message(r):
         L.append("Not available yet today.")
     L.append("")
     o = r.get("oi")
-    if o and o.get("no_change"):
+    w = r.get("writers")
+    if w and w.get("weekly"):
+        x = w["weekly"]
+        L.append("<b>✍️ Option writers today — Nifty, ATM ± 2</b> (weekly %s)" % dt.date.fromisoformat(x["expiry"]).strftime("%d %b"))
+        L.append("Calls written <b>%s</b> · Puts written <b>%s</b>%s" % (_lakh(x["calls"]), _lakh(x["puts"]), (" · Put÷Call %s" % x["ratio"]) if x.get("ratio") is not None else ""))
+        if x.get("text"):
+            L.append("👉 " + esc(x["text"]))
+        m = w.get("monthly")
+        if m and not x.get("same"):
+            L.append("   Monthly %s: calls %s · puts %s" % (dt.date.fromisoformat(m["expiry"]).strftime("%d %b"), _lakh(m["calls"]), _lakh(m["puts"])))
+        bits = []
+        if o and not o.get("no_change"):
+            if o.get("top_ce"):
+                bits.append("most calls added at %s" % _f(o["top_ce"], 0))
+            if o.get("top_pe"):
+                bits.append("most puts added at %s" % _f(o["top_pe"], 0))
+        if o and o.get("pcr") is not None:
+            bits.append("PCR %s" % o["pcr"])
+        if bits:
+            L.append("   " + " · ".join(bits))
+        L.append("")
+    elif o and o.get("no_change"):
         L.append("<b>🧾 Nifty options today</b>")
         L.append("Today's change in open interest isn't available yet." + (" PCR %s" % o["pcr"] if o.get("pcr") is not None else ""))
         L.append("")

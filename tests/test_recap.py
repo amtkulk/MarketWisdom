@@ -72,11 +72,22 @@ options_radar.oi_chain = lambda sym, exp=None: chain([50000, 120000, 30000], [20
 
 global_snapshot.fetch = lambda: {"currencies": [{"name": "USD / INR", "price": 85.42, "change": 0.12, "pct": 0.14}]}
 
+# the Nifty page's option-writers numbers (used first when today's readings exist)
+import oi_writers
+def ow_view(sym, which, day=None, width=2):
+    if which == "weekly":
+        return {"day": day, "expiry": "2026-12-22", "ce_writing": [1e6, 3.23e7], "pe_writing": [5e5, 7.93e6], "pcr_change": 0.25, "atm": 25550, "same_contract": False,
+                "reading": oi_writers.reading(3.23e7, 7.93e6), "updated": "15:30"}
+    return {"day": day, "expiry": "2026-12-29", "ce_writing": [4.1e6], "pe_writing": [-2e5], "pcr_change": None, "same_contract": False, "reading": {}}
+oi_writers.view = ow_view
+assert R._lakh(3.23e7) == "+323 L" and R._lakh(7.93e6) == "+79.3 L" and R._lakh(-2e5) == "−2.0 L" and R._lakh(42500) == "+0.42 L"
+
 # ── whole message ──
 r = R.build(dt.datetime(2026, 12, 21, 20, 0))
 t = R.message(r)
 for frag in ("Market Recap — Mon 21 Dec 2026", "Nifty 50", "25,581.00", "−149 pts", "−0.58%", "Bank Nifty", "−410 pts", "India VIX", "14.20",
-             "FII: net sold ₹1,234 Cr", "DII: net bought ₹2,344 Cr", "calls written aggressively", "most calls added at 25,650", "PCR 0.82",
+             "FII: net sold ₹1,234 Cr", "DII: net bought ₹2,344 Cr", "Option writers today", "Calls written <b>+323 L</b>", "Puts written <b>+79.3 L</b>",
+             "Put÷Call 0.25", "Call writers are far more active", "Monthly 29 Dec: calls +41.0 L · puts −2.0 L", "most calls added at 25,650", "PCR 0.82",
              "USD/INR <b>85.42</b>", "rupee weakened", "GGG +4.50%", "AAA −4.50%", "Best sector:</b> Nifty IT", "Worst sector:</b> Nifty Realty"):
     assert frag in t, (frag, t)
 assert len(t) < 4096 and not r["errors"], r["errors"]
