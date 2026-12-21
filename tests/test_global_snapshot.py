@@ -25,7 +25,7 @@ NOW[0] = dt.datetime(2026, 12, 14, 7, 0); assert G.due() is None                
 NOW[0] = dt.datetime(2026, 12, 14, 6, 2)
 assert G.post((6, 0)); G._mark("2026-12-14", (6, 0)); assert G.due() is None      # not posted twice
 chat, text, silent = sent[-1]
-assert chat == "@ch" and silent and "Good morning" in text and "<b>6,012.34</b>  +0.45%" in text and "Nasdaq" not in text
+assert chat == "@ch" and silent and "Good morning" in text and "<b>6,012.34</b>  +27 pts (+0.45%)" in text and "Nasdaq" not in text
 assert "🔴 Nikkei 225" in text and "Fed &lt;holds&gt; rates" in text and "USD/INR" in text, text
 NOW[0] = dt.datetime(2026, 12, 14, 21, 0); assert G.due() == (21, 0)
 assert all(G.due(dt.datetime(2026, 12, 14, h, m), {}) == (h, m) for h, m in G.SLOTS)
