@@ -107,4 +107,24 @@ except RuntimeError as e:
 row = global_snapshot._row({"name": "Dow Futures", "price": 50176.0, "change": 653.4, "pct": 1.32}, True)
 assert "+653 pts (+1.32%)" in row, row
 assert "−20 (-0.55%)" in global_snapshot._row({"name": "Gold", "price": 3657.5, "change": -20.2, "pct": -0.55})
+# ── the evening case: NSE's file for TODAY is already in → change is measured against the previous trading day ──
+import importlib, fo_bhav
+O = importlib.reload(options_radar)
+O.now_ist = lambda: dt.datetime(2026, 12, 21, 20, 5)                      # Monday evening
+TODAY = {"trade_date": "2026-12-21", "strikes": {"NIFTY": {"2026-12-29": {"25600.0": [900, 800]}}}}
+PREV = {"trade_date": "2026-12-18", "strikes": {"NIFTY": {"2026-12-29": {"25600.0": [500, 700]}}}}
+asked = []
+fo_bhav.latest = lambda *a, **k: TODAY
+fo_bhav.for_date = lambda d, *a, **k: (asked.append(d), PREV)[1]
+assert O._prev_oi("NIFTY", "2026-12-29") == {25600.0: [500, 700]} and asked == [dt.date(2026, 12, 18)], asked   # Friday, skipping the weekend
+fo_bhav.latest = lambda *a, **k: PREV                                     # daytime: latest file is already the previous day
+asked.clear()
+assert O._prev_oi("NIFTY", "2026-12-29") == {25600.0: [500, 700]} and asked == []
+# no change data at all → said plainly, not '±0'
+options_radar.oi_chain = lambda sym, exp=None: {"expiry": "2026-12-29", "expiries": ["2026-12-29"], "atm": 25600, "lot": 65, "pcr": 0.57,
+                                               "chain": [{"strike": 25600, "ce": {"chg_lots": None}, "pe": {"chg_lots": None}}]}
+o = R.oi_activity(DAY)
+assert o["no_change"]
+t = R.message({"day": "2026-12-21", "indices": {}, "oi": o, "errors": {}})
+assert "isn't available yet" in t and "±0.00" not in t and "PCR 0.57" in t
 print("recap OK")

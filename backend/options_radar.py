@@ -214,15 +214,34 @@ def _label(oi, chg, pct):
     return "Short covering" if pct >= 0 else "Long unwinding"
 
 
+def _prev_day(today):
+    d = today - dt.timedelta(days=1)
+    for _ in range(10):
+        try:
+            import daytrader_core as core
+            ok = core.trading_day(d)[0]
+        except Exception:
+            ok = d.weekday() < 5
+        if ok:
+            return d
+        d -= dt.timedelta(days=1)
+    return d
+
+
 def _prev_oi(sym, expiry):
+    """Strike-wise OI at the end of the previous trading day (the base for 'change in OI').
+    Usually that's NSE's latest end-of-day file; but once today's file is out (evening), the latest
+    file IS today, so the previous trading day's file is used instead."""
     try:
         import fo_bhav
+        today = now_ist().date()
         d = fo_bhav.latest() or {}
-        if d.get("trade_date") and d["trade_date"] < now_ist().date().isoformat():
-            rows = ((d.get("strikes") or {}).get(sym) or {}).get(expiry) or {}
-            return {float(k): v for k, v in rows.items()}
-    except Exception:
-        pass
+        if not (d.get("trade_date") and d["trade_date"] < today.isoformat()):
+            d = fo_bhav.for_date(_prev_day(today)) or {}
+        rows = ((d.get("strikes") or {}).get(sym) or {}).get(expiry) or {}
+        return {float(k): v for k, v in rows.items()}
+    except Exception as e:
+        print(f"[Radar] previous OI: {e}")
     return {}
 
 

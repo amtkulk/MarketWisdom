@@ -156,6 +156,8 @@ def oi_activity(day):
 
     def chg(r, side):
         return ((r.get(side) or {}).get("chg_lots") or 0)
+    if not any((r.get("ce") or {}).get("chg_lots") is not None or (r.get("pe") or {}).get("chg_lots") is not None for r in near):
+        return {"expiry": d.get("expiry"), "no_change": True, "pcr": d.get("pcr"), "support": d.get("support"), "resistance": d.get("resistance")}
     ce_add = sum(chg(r, "ce") for r in near)
     pe_add = sum(chg(r, "pe") for r in near)
     top_ce = max(near, key=lambda r: chg(r, "ce"), default=None)
@@ -257,7 +259,11 @@ def message(r):
         L.append("Not available yet today.")
     L.append("")
     o = r.get("oi")
-    if o:
+    if o and o.get("no_change"):
+        L.append("<b>🧾 Nifty options today</b>")
+        L.append("Today's change in open interest isn't available yet." + (" PCR %s" % o["pcr"] if o.get("pcr") is not None else ""))
+        L.append("")
+    elif o:
         lot = o["lot"]
         L.append("<b>🧾 Nifty options today</b> (expiry %s)" % dt.date.fromisoformat(o["expiry"]).strftime("%d %b") if o.get("expiry") else "<b>🧾 Nifty options today</b>")
         L.append("New open interest near the money: calls %s lakh · puts %s lakh contracts" % (_s(o["ce_add_lots"] / 1e5, 2), _s(o["pe_add_lots"] / 1e5, 2)))
