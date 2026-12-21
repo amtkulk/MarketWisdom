@@ -124,6 +124,27 @@ def weekly_expiry_for(d, expiries=None):
     return e.isoformat()
 
 
+RULE_VERSION = 2
+RULE_FROM = dt.date(2026, 12, 22)           # real trades from this day on use rule 2
+
+
+def trade_expiry(d, expiries=None, rule=RULE_VERSION):
+    """The expiry SD2 trades on day d.
+    Rule 1: the nearest weekly expiry.
+    Rule 2 (from 22 Dec 2026): if the nearest expiry is today or tomorrow (expiry day, and the Monday
+    before a Tuesday expiry), use the following week's expiry instead — those last-two-day contracts
+    pay too little premium for the risk."""
+    e = weekly_expiry_for(d, expiries)
+    if rule >= 2 and (dt.date.fromisoformat(e) - d).days <= 1:
+        later = [x for x in sorted(expiries or []) if x > e]
+        e = later[0] if later else weekly_expiry_for(dt.date.fromisoformat(e) + dt.timedelta(days=1))
+    return e
+
+
+def rule_for(d):
+    return RULE_VERSION if d >= RULE_FROM else 1
+
+
 # ── live record (real option prices) ──────────────────────────────────────
 
 def build_day(d, n=None):
@@ -147,7 +168,7 @@ def build_day(d, n=None):
             return {"day": d.isoformat(), "status": "no_data", "message": "No Nifty prices for this day yet."}
         open_px = idx["09:15"][0]
         all_exp = angel.expiries("NIFTY")
-        exp = weekly_expiry_for(d, all_exp) if today else weekly_expiry_for(d)
+        exp = trade_expiry(d, all_exp, rule_for(d)) if today else trade_expiry(d, rule=rule_for(d))
         if exp not in all_exp:
             return {"day": d.isoformat(), "status": "no_data", "message": "The %s contract has expired; its prices are no longer available." % exp}
         ch = angel.chain_contracts("NIFTY", exp)
@@ -346,7 +367,7 @@ def backfill_recent(n=None):
     made = 0
     d = n.date() - dt.timedelta(days=1)
     for _ in range(10):
-        if _trading(d) and weekly_expiry_for(d) in exps:
+        if _trading(d) and trade_expiry(d, rule=rule_for(d)) in exps:
             rec, _ = _db().get_screener_results("sd2:" + d.isoformat())
             if not (isinstance(rec, dict) and rec.get("status") == "closed"):
                 try:
@@ -427,6 +448,12 @@ def backtest(days=365, n=None):
     start = end - dt.timedelta(days=days)
     hist, problem = _fetch_history(start, end)
     lot = _lot()
+    trades = _replay(hist, start, end, lot, RULE_VERSION)
+    old_rule = _replay(hist, start, end, lot, 1)
+    return _finish_backtest(n, lot, trades, old_rule, problem)
+
+
+def _replay(hist, start, end, lot, rule):
     trades = []
     for k in sorted(hist):
         if k < start.isoformat() or k > end.isoformat():
@@ -435,7 +462,7 @@ def backtest(days=365, n=None):
         if not all(h.get(x) for x in ("o", "n916", "n920", "n1500", "v916", "v920", "v1500")):
             continue
         d = dt.date.fromisoformat(k)
-        exp = weekly_expiry_for(d)
+        exp = trade_expiry(d, rule=rule)
         k0 = atm(h["o"])
         t916, t920, t1500 = (dt.datetime.combine(d, t) for t in (T_STRADDLE, T_ENTRY, T_EXIT))
         straddle = _price(h["n916"], k0, t916, exp, h["v916"], "CE") + _price(h["n916"], k0, t916, exp, h["v916"], "PE")
@@ -457,15 +484,20 @@ def backtest(days=365, n=None):
                        "worst": round(worst * lot), "breached": bool((h.get("hi") or 0) >= kc or (h.get("lo") or 1e9) <= kp),
                        "move_pct": round((h["n1500"] / h["o"] - 1) * 100, 2), "range_pct": round(((h.get("hi") or 0) - (h.get("lo") or 0)) / h["o"] * 100, 2),
                        "vix": round(h["v916"], 2)})
+    return trades
+
+
+def _finish_backtest(n, lot, trades, old_rule, problem):
     out = {"built": n.strftime("%d %b %Y, %I:%M %p"), "lot": lot, "summary": summarize(trades),
            "months": monthly(trades), "trades": trades, "first": trades[0]["day"] if trades else None,
-           "last": trades[-1]["day"] if trades else None}
+           "last": trades[-1]["day"] if trades else None, "rule": RULE_VERSION,
+           "old_rule_summary": summarize(old_rule) if old_rule else None}
     if not trades:
         raise RuntimeError(problem or "No Nifty minute prices came back from Angel One.")
     if problem:
         out["partial"] = "Angel One stopped answering part-way (%s), so this covers only the days it sent. The rest is added at the next daily update." % problem
         old = get_backtest()
-        if old and old.get("summary") and old["summary"]["trades"] > len(trades):
+        if old and old.get("rule") == RULE_VERSION and old.get("summary") and old["summary"]["trades"] > len(trades):
             return old                                  # keep the fuller record already saved
     _db().save_screener_results("sd2_backtest", out)
     _forget_view()
@@ -547,7 +579,7 @@ def view():
         out = dict(c["data"])
         out["model_running"] = _state["bt_running"]
         return out
-    out = {"now": n.strftime("%d %b %Y, %I:%M %p"), "rule": {"round": ROUND, "straddle_at": "9:16 AM", "entry_at": "9:20 AM", "exit_at": "3:00 PM"}}
+    out = {"now": n.strftime("%d %b %Y, %I:%M %p"), "rule": {"round": ROUND, "straddle_at": "9:16 AM", "entry_at": "9:20 AM", "exit_at": "3:00 PM", "next_expiry_near": True}}
     try:
         import angel
         if not angel.configured():
@@ -606,7 +638,8 @@ def _daily_due(n):
     t = t if isinstance(t, dict) and t.get("day") == n.date().isoformat() else None
     if t and (t.get("ok") or t.get("tries", 0) >= TRIES_PER_DAY or time.time() - t.get("at", 0) < RETRY_GAP):
         return False
-    if not get_backtest():
+    bt = get_backtest()
+    if not bt or bt.get("rule") != RULE_VERSION:            # no record yet, or made with an older rule: rebuild now
         return True
     return _trading(n.date()) and n.time() >= dt.time(15, 5)
 

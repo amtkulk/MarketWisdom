@@ -23,6 +23,20 @@ assert abs((c - p) - math.exp(-sd2.R * T) * (F - K)) < 1e-6
 assert sd2.weekly_expiry_for(dt.date(2026, 12, 10)) == "2026-12-15"          # Thu → next Tue
 assert sd2.weekly_expiry_for(dt.date(2026, 12, 15)) == "2026-12-15"          # expiry day itself
 assert sd2.weekly_expiry_for(dt.date(2025, 6, 10)) == "2025-06-12"           # Thursday expiries before Sep 2025
+# rule 2: Monday and expiry day trade the following week's expiry
+_tr = sd2._trading
+sd2._trading = lambda d: d.weekday() < 5 and d != dt.date(2026, 12, 25)
+L2 = ["2026-12-22", "2026-12-29", "2027-01-05"]
+D = dt.date
+assert sd2.trade_expiry(D(2026, 12, 21), L2) == "2026-12-29" and sd2.trade_expiry(D(2026, 12, 21)) == "2026-12-29"      # Monday
+assert sd2.trade_expiry(D(2026, 12, 22), L2) == "2026-12-29"                                                              # expiry day
+assert sd2.trade_expiry(D(2026, 12, 23), L2) == "2026-12-29" and sd2.trade_expiry(D(2026, 12, 24)) == "2026-12-29"      # Wed/Thu: as before
+assert sd2.trade_expiry(D(2026, 12, 21), L2, rule=1) == "2026-12-22"
+assert sd2.rule_for(D(2026, 12, 21)) == 1 and sd2.rule_for(D(2026, 12, 22)) == 2
+sd2._trading = lambda d: d.weekday() < 5 and d != dt.date(2026, 12, 29)                                                   # holiday Tuesday → Monday expiry
+assert sd2.trade_expiry(D(2026, 12, 24)) == "2026-12-28"                                                                  # 4 days away: keep
+assert sd2.trade_expiry(D(2026, 12, 28)) == "2027-01-05"                                                                  # expiry day (Mon) → next
+sd2._trading = _tr
 
 # ── fake Angel: Nifty, VIX and one weekly chain ──
 DAY = dt.date(2026, 12, 10)
@@ -189,7 +203,8 @@ assert s and 240 <= s["trades"] <= 262, s
 assert all(t["dist"] % 100 == 0 and t["ce_strike"] - t["atm"] == t["dist"] for t in bt["trades"])
 assert sum(m["trades"] for m in bt["months"]) == s["trades"] and len(bt["months"]) in (12, 13)
 assert abs(sum(t["net"] for t in bt["trades"]) - s["total"]) <= 1
-assert any(t["dte"] == 0 for t in bt["trades"])
+assert all(t["dte"] >= 2 for t in bt["trades"]), [t for t in bt["trades"] if t["dte"] < 2][:2]          # rule 2: never the last two days
+assert bt["rule"] == 2 and bt["old_rule_summary"]["trades"] == bt["summary"]["trades"]
 calls.clear()
 bt90 = sd2.backtest(days=90, n=at(18, 0))
 assert len(calls) == 0, len(calls)                     # history is kept in the database

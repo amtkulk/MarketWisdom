@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v119',
+    VERSION: 'v120',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.
@@ -5437,6 +5437,10 @@ const app = {
                 + tile('Worst day', rs(s.worst), 'var(--red)') + tile('Biggest fall from peak', rs(s.max_dd), 'var(--red)')
                 + tile('Days Nifty touched a sold strike', s.breach_days, s.breach_days ? 'var(--red)' : null, Math.round(s.breach_days / s.trades * 100) + '% of days')
                 + tile('Typical distance', '±' + n0(s.avg_dist), null, 'avg premium ' + n2(s.avg_credit) + ' pts') + '</div>';
+            const o = m.old_rule_summary;
+            if (o) h += '<div style="font-size:12.5px;margin-top:8px;padding:9px 12px;border-radius:10px;border:1px dashed var(--border-color)">⚖️ <b>Old rule for comparison</b> (always the nearest expiry, also on Monday and expiry day): '
+                + 'total <b style="color:' + pc(o.total) + '">' + rs(o.total) + '</b>, winning days ' + o.win_pct + '%, worst day <span style="color:var(--red)">' + rs(o.worst) + '</span>, typical distance ±' + n0(o.avg_dist) + '. '
+                + 'New rule: total <b style="color:' + pc(s.total) + '">' + rs(s.total) + '</b> — <b style="color:' + pc(s.total - o.total) + '">' + (s.total >= o.total ? 'better by ' : 'worse by ') + rs(Math.abs(s.total - o.total)) + '</b> per lot over the period.</div>';
             h += curve(m.trades);
             h += '<div style="font-weight:700;font-size:13px;margin:14px 0 4px">Month by month</div><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><thead><tr>' + ['Month', 'Days', 'Win %', 'P&L / lot', 'Worst day'].map((x, i) => '<th style="' + th + (i ? ';text-align:right' : '') + '">' + x + '</th>').join('') + '</tr></thead><tbody>';
             m.months.slice().reverse().forEach(r => {
@@ -5460,7 +5464,8 @@ const app = {
             let h = '<div class="card" style="padding:16px 18px;border-top:3px solid #0ea5e9">'
                 + '<div class="section-title" style="margin:0">🎯 SD2 Intraday Strangle — Nifty (weekly expiry)</div>'
                 + '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;line-height:1.5">ATM = Nifty’s open. Add the ATM call and put at 9:16 AM, double it, round down to 100 points. '
-                + 'Sell the call that far above ATM and the put that far below at 9:20 AM. Buy both back at 3:00 PM.</div>';
+                + 'Sell the call that far above ATM and the put that far below at 9:20 AM. Buy both back at 3:00 PM. '
+                + '<b>On Mondays and on expiry day the trade uses the next week’s expiry</b> (the last two days’ contracts pay too little premium).</div>';
             if (!d) h += '<div style="padding:24px;text-align:center;color:var(--text-secondary)"><span class="spinner"></span> Loading…</div>';
             else if (d.error) h += '<div style="padding:16px;color:var(--text-secondary);font-size:13px">' + d.error + (d.retry ? ' <button class="btn" id="sd2-retry" style="padding:4px 12px;font-size:12px;margin-left:6px">Try again</button>' : '') + '</div>';
             else h += todayHtml(d.today) + realHtml(d.real, d.real_summary) + modelHtml(d);
