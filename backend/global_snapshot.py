@@ -45,7 +45,14 @@ def fetch():
     return r.get_json()
 
 
-def _row(d):
+def _chg_text(price, chg, index=False):
+    """'+650 pts' for indices, '+12.40' for commodities, '+0.12' for currencies (decimals by size)."""
+    nd = 0 if abs(price) >= 1000 else 2 if abs(price) >= 10 else 4
+    sign = "+" if chg > 0 else "−" if chg < 0 else "±"
+    return sign + "{:,.{}f}".format(abs(chg), nd) + (" pts" if index else "")
+
+
+def _row(d, index=False):
     from telegram_push import esc
     p = d.get("price")
     if p in (None, "N/A"):
@@ -56,10 +63,13 @@ def _row(d):
         pct = 0.0
     dot = "🟢" if pct > 0.05 else "🔴" if pct < -0.05 else "⚪"
     try:
-        price = "{:,.2f}".format(float(p))
+        pf = float(p)
+        price = "{:,.2f}".format(pf)
+        chg = d.get("change")
+        chg = float(chg) if chg not in (None, "", "N/A") else (pf - pf / (1 + pct / 100) if pct > -100 else 0.0)
+        return "%s %s  <b>%s</b>  %s (%+.2f%%)" % (dot, esc(d.get("name")), price, _chg_text(pf, chg, index), pct)
     except (TypeError, ValueError):
-        price = str(p)
-    return "%s %s  <b>%s</b>  %+.2f%%" % (dot, esc(d.get("name")), price, pct)
+        return "%s %s  <b>%s</b>  %+.2f%%" % (dot, esc(d.get("name")), str(p), pct)
 
 
 def message(data, slot):
@@ -77,7 +87,8 @@ def message(data, slot):
         ("🇺🇸 US markets", [d for d in us if d not in fut][:5]),
     )
     for head, items in sections:                    # order asked for by the site owner
-        rows = [x for x in (_row(d) for d in items) if x]
+        idx = head.split(" ", 1)[1] in ("US futures", "Asia", "Europe", "US markets")
+        rows = [x for x in (_row(d, idx and "VIX" not in str(d.get("name"))) for d in items) if x]
         if rows:
             lines.append("<b>%s</b>" % head)
             lines += rows
