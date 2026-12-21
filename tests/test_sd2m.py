@@ -1,0 +1,139 @@
+"""Modified SD2: 15-minute sustain, CE/PE shifts, max 2 a day, stop loss, 3 PM exit, live record, 1-year estimate, route."""
+import sys, os, types, math, datetime as dt
+sys.path.insert(0, "/home/claude/marketwisdom/backend")
+os.makedirs("/home/claude/mwtest/runs/sd2m", exist_ok=True)
+os.chdir("/home/claude/mwtest/runs/sd2m")
+for f in os.listdir("."):
+    if f.endswith(".db"): os.remove(f)
+os.environ.update(MW_NO_POLLERS="1")
+for name in ("yfinance", "google.genai", "pymongo", "mplfinance"):
+    sys.modules.setdefault(name, types.ModuleType(name))
+sys.modules["google.genai"].types = types.SimpleNamespace()
+import database; database.init_db()
+import sd2, sd2m as M
+
+MIN = M.MINUTES
+
+
+def path(segments, default=25720.0):
+    """[(from 'HH:MM', to 'HH:MM', level)] → spot function."""
+    lv = {}
+    for m in MIN:
+        v = default
+        for a, b, x in segments:
+            if a <= m <= b:
+                v = x
+        lv[m] = v
+    return lambda m: lv[m]
+
+
+def price_for(spot):
+    # simple option value: intrinsic + 5 points of time value
+    return lambda k, t, m: max(0.0, (spot(m) - k) if t == "CE" else (k - spot(m))) + 5.0
+
+
+# 1) Nifty falls 120 points at 10:00 and stays → call moves 100 lower after 15 closes (at 10:14); base 25,620
+sp = path([("10:00", "10:59", 25600), ("11:00", "11:40", 25730)])
+r = M.run_day(price_for(sp), sp, 26100, 25200, 5.0, 5.0, 25720, 65)
+e = [x for x in r["events"] if x.get("leg")]
+assert e[0]["at"] == "10:14" and e[0]["leg"] == "CE" and e[0]["from"] == 26100 and e[0]["to"] == 26000 and e[0]["new_base"] == 25620, e
+# 2) then it rises to 25,730 (≥ 25,620 + 100) from 11:00 → put moves 100 higher at 11:14; base back to 25,720
+assert e[1]["at"] == "11:14" and e[1]["leg"] == "PE" and e[1]["from"] == 25200 and e[1]["to"] == 25300 and e[1]["new_base"] == 25720, e
+assert r["adjustments"] == 2 and r["status"] == "closed" and r["reason"] == "3 PM" and r["exit_at"] == "15:00"
+assert r["legs"]["CE"]["strike"] == 26000 and r["legs"]["PE"]["strike"] == 25300
+# 3) max 2 a day: a third qualifying fall does nothing
+sp3 = path([("10:00", "10:59", 25600), ("11:00", "11:40", 25730), ("12:00", "13:00", 25500)])
+assert M.run_day(price_for(sp3), sp3, 26100, 25200, 5.0, 5.0, 25720, 65)["adjustments"] == 2
+# 4) 14 minutes below then back inside → no shift (count restarts)
+sp4 = path([("10:00", "10:13", 25600), ("10:20", "10:33", 25600)])
+r4 = M.run_day(price_for(sp4), sp4, 26100, 25200, 5.0, 5.0, 25720, 65)
+assert r4["adjustments"] == 0, r4["events"]
+# 5) exactly 100 below counts (≤ base − 100)
+sp5 = path([("10:00", "10:30", 25620)])
+assert M.run_day(price_for(sp5), sp5, 26100, 25200, 5.0, 5.0, 25720, 65)["events"][0]["at"] == "10:14"
+# 6) stop loss: a crash puts the trade ₹1,500 per lot down → everything closed at that minute
+sp6 = path([("11:00", "15:29", 25100)])
+r6 = M.run_day(price_for(sp6), sp6, 26100, 25200, 5.0, 5.0, 25720, 65)
+assert r6["reason"] == "stop loss" and r6["exit_at"] == "11:00" and r6["pts"] * 65 <= -1500, (r6["exit_at"], r6["pts"])
+# booked profit from a shift counts toward the stop loss total
+# 7) open (not final): open points reported, nothing booked yet
+r7 = M.run_day(price_for(sp4), sp4, 26100, 25200, 5.0, 5.0, 25720, 65, upto="12:00", final=False)
+assert r7["status"] == "open" and r7["as_of"] == "12:00" and r7["booked_pts"] == 0 and r7["open_pts"] == r7["pts"]
+m7 = M._money(dict(r7), 65)
+assert m7["net"] < m7["pnl"] and "sells" not in m7
+
+# ── live record from real one-minute candles (fake Angel) ──
+import angel
+DAY = dt.date(2026, 12, 21)
+angel.configured = lambda: True
+angel.spot_key = lambda s: ("NSE", "99926000")
+tok = {}
+def chain_contracts(sym, exp):
+    out = {}
+    for k in range(25000, 26500, 50):
+        out[float(k)] = {t: ("T%d%s" % (k, t), "NIFTY%d%s" % (k, t), t, exp, float(k), 65, 0.05, "IDX") for t in ("CE", "PE")}
+    return out
+angel.chain_contracts = chain_contracts
+angel.expiries = lambda sym, today=None: ["2026-12-22", "2026-12-29"]
+def day_candles(exch, token, d, start=dt.time(9, 15), end=dt.time(15, 1)):
+    s0, s1 = start.strftime("%H:%M"), end.strftime("%H:%M")
+    out = {}
+    for m in MIN:
+        if s0 <= m < s1:
+            if token == "99926000":
+                v = sp(m)
+            else:
+                k, t = int(token[1:6]), token[6:]
+                v = max(0.0, (sp(m) - k) if t == "CE" else (k - sp(m))) + 5.0
+            out[m] = (v, v, v, v)
+    return out
+sd2._day_candles = day_candles
+database.save_screener_results("sd2:" + DAY.isoformat(), {"day": DAY.isoformat(), "expiry": "2026-12-22", "open": 25720.0, "atm": 25700, "dist": 400,
+    "ce_strike": 26100, "pe_strike": 25200, "ce_token": "T26100CE", "pe_token": "T25200PE", "ce_entry": 5.0, "pe_entry": 5.0, "credit": 10.0, "lot": 65, "status": "closed"})
+at = lambda h, m: dt.datetime.combine(DAY, dt.time(h, m))
+assert M.build_day(DAY, at(9, 21))["status"] == "waiting"
+o = M.build_day(DAY, at(10, 30))
+assert o["status"] == "open" and o["adjustments"] == 1 and o["legs"]["CE"]["strike"] == 26000 and o["as_of"] == "10:30", o
+c = M.build_day(DAY, at(15, 5))
+assert c["status"] == "closed" and c["adjustments"] == 2 and c["exit_at"] == "15:00" and c["net"] is not None and c["entry"]["credit"] == 10.0
+assert M.build_day(DAY, at(16, 0)) is not None and database.get_screener_results("sd2m:" + DAY.isoformat())[0]["status"] == "closed"
+assert M.build_day(dt.date(2026, 12, 15), at(16, 0))["status"] == "waiting"            # no SD2 record that day
+print("live:", c["adjustments"], c["net"], [x.get("action") for x in c["events"]])
+
+# ── 1-year estimate: real-looking minute paths + VIX ──
+sd2._trading = lambda d: d.weekday() < 5
+sd2._lot = lambda: 65
+P = {}
+d = dt.date(2025, 12, 1)
+i = 0
+while d <= dt.date(2026, 12, 18):
+    if d.weekday() < 5:
+        o_ = 24000 + i * 6
+        drift = [0.0, -0.007, 0.006, -0.03, 0.002][i % 5]                  # some days fall, some rise, one in five crashes 3%
+        n_ = [round(o_ * (1 + drift * k / 374 + 0.0006 * math.sin(k / 9 + i)), 2) for k in range(375)]
+        P[d.isoformat()] = {"o": o_, "n": n_, "v": [13.0 + (i % 7) * 0.4] * 75}
+        i += 1
+    d += dt.timedelta(days=1)
+database.save_screener_results("sd2m_paths", P)
+b = M.backtest(days=365, n=dt.datetime(2026, 12, 19, 10, 0))
+s, ps = b["summary"], b["plain_summary"]
+assert 250 <= s["trades"] <= 262 and ps["trades"] == s["trades"], (s["trades"], ps["trades"])
+assert s["adj_days"] > 0 and 0 < s["avg_adj"] <= 2 and all(t["adjustments"] <= 2 for t in b["trades"])
+assert all(t["net"] >= -1500 - 400 for t in b["trades"]), min(t["net"] for t in b["trades"])           # stop loss caps the day (+ slippage/charges)
+assert any(t["stopped"] for t in b["trades"]) and s["stopped"] >= 1
+assert b["months"] and b["first"] <= b["last"] and not b["partial"]
+print("estimate: with adjustments", s["total"], s["win_pct"], "% · without", ps["total"], ps["win_pct"], "% · adj days", s["adj_days"])
+
+# ── page data + route ──
+M.now_ist = lambda: at(15, 30)
+v = M.view()
+assert v["today"]["status"] == "closed" and len(v["real"]) == 1 and v["real_summary"]["trades"] == 1 and v["model"]["summary"]
+import app as A
+cl = A.app.test_client()
+A.current_user = lambda: None; A._session_user = A.current_user
+assert cl.get("/api/nifty/sd2m").status_code == 401
+A.current_user = lambda: {"email": "u@x", "is_admin": False}; A._session_user = A.current_user
+j = cl.get("/api/nifty/sd2m").get_json()
+assert j["today"]["status"] == "closed" and j["rules"]["sustain_min"] == 15
+assert cl.post("/api/nifty/sd2m/rebuild").status_code == 403
+print("SD2M OK")

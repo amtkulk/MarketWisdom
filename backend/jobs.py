@@ -29,6 +29,7 @@ JOBS = {
     "tg_gann": ("Gann angle levels → Telegram", 70 * 60, "9:16 AM on trading days"),
     "tg_weekend": ("Weekend wrap → Telegram", 8 * 24 * 60, "12:00 PM Saturday and Sunday"),
     "tg_recap": ("Daily recap → Telegram", 70 * 60, "8:00 PM on trading days"),
+    "sd2m": ("Modified SD2 (with adjustments) record", 70 * 60, "every 2 min 9:22 AM–3 PM, closed after 3 PM"),
     "ml_train": ("Market Brain — ML model retrain", 70 * 60, "every evening after the daily prices"),
     "ml_history": ("Market Brain — daily history snapshot", 70 * 60, "3:40 PM on trading days"),
 }

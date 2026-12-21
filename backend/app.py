@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v124"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v125"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -4614,6 +4614,34 @@ def api_nifty_oi_chain():
         return jsonify(options_radar.oi_chain("NIFTY", exp))
     except Exception as e:
         return jsonify({"error": str(e)[:200]}), 200
+
+
+@app.route("/api/nifty/sd2m")
+def api_nifty_sd2m():
+    """Modified SD2 (with adjustments): today, real record, 1-year estimate. Reads saved results only."""
+    if not current_user():
+        return jsonify({"error": "Please sign in first."}), 401
+    import sd2m
+    try:
+        return jsonify(sd2m.view())
+    except Exception as e:
+        return jsonify({"error": str(e)[:200]}), 200
+
+
+@app.route("/api/nifty/sd2m/rebuild", methods=["POST"])
+def api_nifty_sd2m_rebuild():
+    u = current_user()
+    if not u or not u.get("is_admin"):
+        return jsonify({"error": "Admins only."}), 403
+    import sd2m
+    return jsonify({"started": sd2m.run_backtest_bg()})
+
+
+try:
+    import sd2m as _sd2m
+    _sd2m.ensure_started()
+except Exception as _e:
+    print(f"[SD2m] start: {_e}")
 
 
 @app.route("/api/nifty/sd2/live")

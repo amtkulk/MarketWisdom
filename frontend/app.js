@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v124',
+    VERSION: 'v125',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.
@@ -5014,6 +5014,7 @@ const app = {
             </div>
             <div id="sd2-box" style="margin-top:16px"></div>
             <div id="oichain-box" style="margin-top:16px"></div>
+            <div id="sd2m-box" style="margin-top:16px"></div>
         `;
 
         const load = async () => {
@@ -5271,12 +5272,20 @@ const app = {
             this.renderOiWriters();
             this.renderOiStrikes();
             this.renderSd2();
+            this.renderSd2m();
         });
         load();
         this.renderOiWriters();
         this.renderOiStrikes();                     // its own section: loads independently of the rest of the page
         this.renderSd2();
         this.renderOiChain();
+        this.renderSd2m();
+    },
+
+    // Modified SD2 (with adjustments) — very bottom of the Nifty page, its own file
+    renderSd2m() {
+        const seq = this._navSeq;
+        this.need('sd2m.js').then(() => { const b = document.getElementById('sd2m-box'); if (b && this._navSeq === seq) SD2M.render(b); }).catch(() => {});
     },
 
     // ── Open interest by strike (same chart as the Options Strategy Radar), bottom of the Nifty page ──
