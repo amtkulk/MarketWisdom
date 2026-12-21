@@ -47,8 +47,18 @@ def _trading(d):
         return d.weekday() < 5
 
 
-def distance(straddle):
-    return max(ROUND, int(2 * straddle // ROUND) * ROUND)
+def distance(straddle, rule=None):
+    """Distance of the sold strikes from ATM, from 2 × straddle.
+    Rule 1-2: round down to 100 (660 → 600).
+    Rule 3 (from 22 Dec 2026): within each hundred, under 25 → down to the hundred, 25-50 → the fifty,
+    over 50 → up to the next hundred (524 → 500, 540 → 550, 551 → 600, 660 → 700)."""
+    rule = RULE_VERSION if rule is None else rule
+    x = 2 * straddle
+    if rule < 3:
+        return max(ROUND, int(x // ROUND) * ROUND)
+    v = int(round(x))
+    h, r = v // 100 * 100, v % 100
+    return max(50, h if r < 25 else h + 50 if r <= 50 else h + 100)
 
 
 def atm(open_px):
@@ -124,8 +134,10 @@ def weekly_expiry_for(d, expiries=None):
     return e.isoformat()
 
 
-RULE_VERSION = 2
-RULE_FROM = dt.date(2026, 12, 22)           # real trades from this day on use rule 2
+RULE_VERSION = 3
+RULE_FROM = dt.date(2026, 12, 22)           # real trades from this day on: next-week expiry on Mon/expiry day + new rounding
+SL_PER_LOT = 1500                           # stop loss: exit both legs once the loss reaches ₹1,500 per lot
+SL_FROM = dt.date(2026, 12, 21)
 
 
 def trade_expiry(d, expiries=None, rule=RULE_VERSION):
@@ -143,6 +155,60 @@ def trade_expiry(d, expiries=None, rule=RULE_VERSION):
 
 def rule_for(d):
     return RULE_VERSION if d >= RULE_FROM else 1
+
+
+def _sl_hit(rec, ce, pe, upto="15:00"):
+    """First minute (from 9:21) whose closing prices put the trade ₹SL_PER_LOT per lot in the red."""
+    lot = rec.get("lot") or 65
+    limit = SL_PER_LOT / lot
+    for m in sorted(set(ce) & set(pe)):
+        if "09:21" <= m <= upto:
+            cx, px_ = ce[m][3], pe[m][3]
+            if rec["credit"] - (cx + px_) <= -limit:
+                return m, cx, px_
+    return None
+
+
+def _close(rec, d, ce, pe, cx, px_, exit_at, reason):
+    """Fill in the exit and save the closed record."""
+    import angel
+    sk = angel.spot_key("NIFTY")
+    worst = 0.0
+    for m in sorted(set(ce) & set(pe)):
+        if "09:20" <= m <= exit_at:
+            worst = min(worst, rec["credit"] - (ce[m][1] + pe[m][1]))         # both at their highs that minute
+    idx = _day_candles(sk[0], sk[1], d, start=dt.time(9, 20))
+    hi = max((v[1] for k, v in idx.items() if k <= exit_at), default=None)
+    lo = min((v[2] for k, v in idx.items() if k <= exit_at), default=None)
+    pts = rec["credit"] - (cx + px_)
+    lot = rec["lot"]
+    ch = _charges(lot, [rec["ce_entry"], rec["pe_entry"]], [cx, px_])
+    rec.update(ce_exit=round(cx, 2), pe_exit=round(px_, 2), pts=round(pts, 2), pnl=round(pts * lot), charges=ch,
+               net=round(pts * lot - ch), worst_pts=round(worst, 2), worst=round(worst * lot),
+               breached=bool((hi and hi >= rec["ce_strike"]) or (lo and lo <= rec["pe_strike"])),
+               nifty_hi=hi, nifty_lo=lo, status="closed", exit_at=exit_at, exit_reason=reason)
+    rec.pop("live", None)
+    _db().save_screener_results("sd2:" + d.isoformat(), rec)
+    _forget_view()
+    return rec
+
+
+def check_sl(d, n=None):
+    """While today's trade is open: exit it if the stop loss was reached (read from minute prices)."""
+    n = n or now_ist()
+    rec, _ = _db().get_screener_results("sd2:" + d.isoformat())
+    if not (isinstance(rec, dict) and rec.get("status") == "open" and rec.get("credit")) or d < SL_FROM:
+        return None
+    upto = min(n.time(), dt.time(15, 0)).strftime("%H:%M")
+    ce = _day_candles("NFO", rec["ce_token"], d, start=dt.time(9, 20), end=min(n.time(), dt.time(15, 1)))
+    pe = _day_candles("NFO", rec["pe_token"], d, start=dt.time(9, 20), end=min(n.time(), dt.time(15, 1)))
+    hit = _sl_hit(rec, ce, pe, upto)
+    if not hit:
+        return None
+    m, cx, px_ = hit
+    r = _close(rec, d, ce, pe, cx, px_, m, "stop loss")
+    _beat(True, "stop loss at %s · P&L ₹%s" % (m, r.get("net")))
+    return r
 
 
 # ── live record (real option prices) ──────────────────────────────────────
@@ -181,7 +247,7 @@ def build_day(d, n=None):
         if not c916 or not p916:
             return {"day": d.isoformat(), "status": "no_data", "message": "No ATM option prices at 9:16."}
         straddle = c916 + p916
-        dist = distance(straddle)
+        dist = distance(straddle, rule_for(d))
         kc, kp = k0 + dist, k0 - dist
         strikes = sorted(ch)
         kc = int(kc if kc in ch else min(strikes, key=lambda k: abs(k - kc)))
@@ -208,28 +274,15 @@ def build_day(d, n=None):
         return rec
     ce = _day_candles("NFO", rec["ce_token"], d, start=dt.time(9, 20))
     pe = _day_candles("NFO", rec["pe_token"], d, start=dt.time(9, 20))
+    if d >= SL_FROM:
+        hit = _sl_hit(rec, ce, pe)
+        if hit:
+            return _close(rec, d, ce, pe, hit[1], hit[2], hit[0], "stop loss")
     cx, px_ = _exit_px(ce), _exit_px(pe)
     if cx is None or px_ is None:
         rec["message"] = "Waiting for the 3:00 PM prices."
         return rec
-    worst = 0.0
-    for m in sorted(set(ce) & set(pe)):
-        if "09:20" <= m <= "15:00":
-            worst = min(worst, rec["credit"] - (ce[m][1] + pe[m][1]))         # both at their highs that minute
-    idx = _day_candles(sk[0], sk[1], d, start=dt.time(9, 20))
-    hi = max((v[1] for k, v in idx.items() if k <= "15:00"), default=None)
-    lo = min((v[2] for k, v in idx.items() if k <= "15:00"), default=None)
-    pts = rec["credit"] - (cx + px_)
-    lot = rec["lot"]
-    ch = _charges(lot, [rec["ce_entry"], rec["pe_entry"]], [cx, px_])
-    rec.update(ce_exit=round(cx, 2), pe_exit=round(px_, 2), pts=round(pts, 2), pnl=round(pts * lot), charges=ch,
-               net=round(pts * lot - ch), worst_pts=round(worst, 2), worst=round(worst * lot),
-               breached=bool((hi and hi >= rec["ce_strike"]) or (lo and lo <= rec["pe_strike"])),
-               nifty_hi=hi, nifty_lo=lo, status="closed")
-    rec.pop("live", None)
-    db.save_screener_results(key, rec)
-    _forget_view()
-    return rec
+    return _close(rec, d, ce, pe, cx, px_, "15:00", "3 PM")
 
 
 _intra = {}
@@ -258,12 +311,14 @@ def _intraday(rec, d, n):
 
 
 _close_try = {"at": 0.0}
+_sl_try = {"at": 0.0}
 
 
 def _final(rec):
     """Today's closed trade in the same shape as the running P&L."""
     lot = rec.get("lot") or 65
-    return {"status": "closed", "src": "final", "at": "3:00 PM", "ce": rec.get("ce_exit"), "pe": rec.get("pe_exit"),
+    at = rec.get("exit_at") or "15:00"
+    return {"status": "closed", "src": "final", "at": dt.datetime.strptime(at, "%H:%M").strftime("%I:%M %p").lstrip("0"), "exit_reason": rec.get("exit_reason"), "ce": rec.get("ce_exit"), "pe": rec.get("pe_exit"),
             "pts": rec.get("pts"), "pnl": rec.get("pnl"), "charges": rec.get("charges"), "net": rec.get("net"),
             "ce_pnl": round((rec["ce_entry"] - rec["ce_exit"]) * lot), "pe_pnl": round((rec["pe_entry"] - rec["pe_exit"]) * lot),
             "worst": rec.get("worst"), "nifty": None}
@@ -303,6 +358,17 @@ def live_view(n=None):
             return c["data"]
         out = dict(live_pnl(rec, d, n), status="open")
         c.update(at=time.time(), key=d.isoformat(), data=out)
+    if out.get("pnl") is not None and out["pnl"] <= -SL_PER_LOT and d >= SL_FROM and time.time() - _sl_try["at"] > 60:
+        _sl_try["at"] = time.time()
+        try:
+            with _lock:
+                r = check_sl(d, n)
+            if r:
+                c.update(data=None)
+                return _final(r)
+        except Exception as e:
+            print(f"[SD2] sl: {e}")
+    out["sl_per_lot"] = SL_PER_LOT
     return out
 
 
@@ -466,7 +532,7 @@ def _replay(hist, start, end, lot, rule):
         k0 = atm(h["o"])
         t916, t920, t1500 = (dt.datetime.combine(d, t) for t in (T_STRADDLE, T_ENTRY, T_EXIT))
         straddle = _price(h["n916"], k0, t916, exp, h["v916"], "CE") + _price(h["n916"], k0, t916, exp, h["v916"], "PE")
-        dist = distance(straddle)
+        dist = distance(straddle, rule)
         kc, kp = k0 + dist, k0 - dist
         ce_e, pe_e = _price(h["n920"], kc, t920, exp, h["v920"], "CE"), _price(h["n920"], kp, t920, exp, h["v920"], "PE")
         ce_x, pe_x = _price(h["n1500"], kc, t1500, exp, h["v1500"], "CE"), _price(h["n1500"], kp, t1500, exp, h["v1500"], "PE")
@@ -477,8 +543,12 @@ def _replay(hist, start, end, lot, rule):
             vmax = max(h["v920"], h["v1500"])
             for s in (h["hi"], h["lo"]):
                 worst = min(worst, (ce_e + pe_e) - (_price(s, kc, mid, exp, vmax, "CE") + _price(s, kp, mid, exp, vmax, "PE")))
+        stopped = rule >= 3 and worst * lot <= -SL_PER_LOT
+        if stopped:                                   # stop loss: out at -₹1,500/lot (the exact minute isn't known here)
+            pts = -SL_PER_LOT / lot
+            ce_x, pe_x = ce_e + pe_e + SL_PER_LOT / lot, 0.0
         ch = _charges(lot, [ce_e, pe_e], [ce_x, pe_x])
-        trades.append({"day": k, "expiry": exp, "dte": (dt.date.fromisoformat(exp) - d).days, "open": round(h["o"], 1), "atm": k0,
+        trades.append({"stopped": bool(stopped), "day": k, "expiry": exp, "dte": (dt.date.fromisoformat(exp) - d).days, "open": round(h["o"], 1), "atm": k0,
                        "straddle": round(straddle, 1), "dist": dist, "ce_strike": kc, "pe_strike": kp,
                        "credit": round(ce_e + pe_e, 2), "pts": round(pts, 2), "pnl": round(pts * lot), "net": round(pts * lot - ch),
                        "worst": round(worst * lot), "breached": bool((h.get("hi") or 0) >= kc or (h.get("lo") or 1e9) <= kp),
@@ -519,7 +589,7 @@ def summarize(trades):
             "avg": round(sum(net) / len(net)), "avg_win": round(sum(wins) / len(wins)) if wins else 0,
             "avg_loss": round(sum(losses) / len(losses)) if losses else 0, "best": max(net), "worst": min(net),
             "max_dd": round(dd), "breach_days": sum(1 for t in trades if t["breached"]),
-            "worst_intraday": min(t["worst"] for t in trades), "avg_credit": round(sum(t["credit"] for t in trades) / len(trades), 2),
+            "worst_intraday": min(t["worst"] for t in trades), "stopped": sum(1 for t in trades if t.get("stopped")), "avg_credit": round(sum(t["credit"] for t in trades) / len(trades), 2),
             "avg_dist": round(sum(t["dist"] for t in trades) / len(trades))}
 
 
@@ -696,6 +766,9 @@ def _loop():
                                                                   (" · P&L ₹%s" % r.get("net")) if r.get("status") == "closed" else ""))
                     elif n.time() >= dt.time(9, 40):
                         _beat(False, r.get("message") or r.get("status"))
+                elif st == "open" and n.time() < dt.time(15, 1):
+                    with _lock:
+                        check_sl(n.date(), n)                  # every 2 minutes: stop loss reached?
             if angel.configured() and not _state["bt_running"] and _daily_due(n):
                 daily(n)
         except Exception as e:

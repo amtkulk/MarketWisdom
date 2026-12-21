@@ -3,7 +3,7 @@
  */
 
 const app = {
-    VERSION: 'v120',
+    VERSION: 'v121',
     MOOD_ROUTES: new Set(['screener', 'master', 'smallmid', 'microcap', 'gems', 'multibagger', 'daytrader', 'chartink', 'wyckoff', 'radar', 'overview', 'track', 'swing']),
     _scripts: {},
     // Load a page's own script once, on first use.
@@ -5349,13 +5349,14 @@ const app = {
                 + '<div><div style="font-size:11.5px;font-weight:700;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.04em">' + (L.status === 'closed' ? 'Today’s final P&amp;L' : L.status === 'exiting' ? 'P&amp;L at 3:00 PM exit' : 'Running P&amp;L') + ' · 1 lot · after charges</div>'
                 + '<div style="font-size:28px;font-weight:900;color:' + col + ';line-height:1.15">' + rs(L.net) + '</div>'
                 + '<div style="font-size:12px;color:var(--text-secondary)">' + rs(L.pnl) + ' before charges (≈' + rs(L.charges) + ') · ' + (L.pts > 0 ? '+' : '') + n2(L.pts) + ' pts</div></div>'
-                + '<div style="text-align:right;font-size:12px;color:var(--text-secondary)">' + (L.status === 'closed' ? '✅ Squared off' : L.status === 'exiting' ? '🕒 Last price seen' : L.src === 'live' ? '🟢 Live' : '🕐 Last 1-min price') + ' · ' + L.at + (L.status === 'exiting' || L.status === 'closed' ? '' : '<br>refreshes every 30 s')
+                + '<div style="text-align:right;font-size:12px;color:var(--text-secondary)">' + (L.status === 'closed' ? (L.exit_reason === 'stop loss' ? '🛑 Stop loss hit' : '✅ Squared off') : L.status === 'exiting' ? '🕒 Last price seen' : L.src === 'live' ? '🟢 Live' : '🕐 Last 1-min price') + ' · ' + L.at + (L.status === 'exiting' || L.status === 'closed' ? '' : '<br>refreshes every 30 s')
                 + (L.nifty ? '<br><b style="color:var(--text-primary)">Nifty ' + n2(L.nifty) + '</b>' : '') + '</div></div>';
             const leg = (lab, k, sold, now, p) => '<tr><td style="' + td + ';font-weight:700">' + lab + '</td><td style="' + td + ';text-align:right">' + n2(sold) + '</td><td style="' + td + ';text-align:right">' + n2(now) + '</td><td style="' + td + ';text-align:right;font-weight:800;color:' + pc(p) + '">' + rs(p) + '</td>'
                 + '<td style="' + td + ';text-align:right;color:var(--text-secondary);font-size:12px">' + (L.nifty ? (k === 'CE' ? n0(t.ce_strike - L.nifty) + ' pts away' : n0(L.nifty - t.pe_strike) + ' pts away') : '') + '</td></tr>';
             h += '<div style="overflow-x:auto;margin-top:8px"><table style="width:100%;border-collapse:collapse"><thead><tr>' + ['Sold leg', 'Sold at', (L.status === 'closed' ? 'Bought back' : 'Now'), 'P&L', (L.status === 'closed' ? '' : 'Nifty distance')].map((x, i) => '<th style="' + th + (i ? ';text-align:right' : '') + '">' + x + '</th>').join('') + '</tr></thead><tbody>'
                 + leg(n0(t.ce_strike) + ' CE', 'CE', t.ce_entry, L.ce, L.ce_pnl) + leg(n0(t.pe_strike) + ' PE', 'PE', t.pe_entry, L.pe, L.pe_pnl)
                 + '<tr><td style="' + td + ';font-weight:800">Total</td><td style="' + td + ';text-align:right;font-weight:700">' + n2(t.credit) + '</td><td style="' + td + ';text-align:right;font-weight:700">' + n2(L.ce + L.pe) + '</td><td style="' + td + ';text-align:right;font-weight:900;color:' + pc(L.pnl) + '">' + rs(L.pnl) + '</td><td style="' + td + '"></td></tr></tbody></table></div>';
+            if (L.status === 'open' && L.sl_per_lot) h += '<div style="font-size:12px;color:var(--text-secondary);margin-top:8px">🛑 Stop loss: both legs are bought back if the loss reaches <b>' + rs(-L.sl_per_lot) + '</b> per lot (checked every 2 minutes).</div>';
             const t12 = hm => { if (!hm) return ''; const [a, b] = hm.split(':').map(Number); return ((a % 12) || 12) + ':' + String(b).padStart(2, '0') + ' ' + (a < 12 ? 'AM' : 'PM'); };
             if (L.best !== undefined) h += '<div style="font-size:12px;color:var(--text-secondary);margin-top:8px">Today so far: best <b style="color:' + pc(L.best) + '">' + rs(L.best) + '</b>' + (L.best_at ? ' at ' + t12(L.best_at) : '') + ' · worst <b style="color:' + pc(L.worst) + '">' + rs(L.worst) + '</b>' + (L.worst_at ? ' at ' + t12(L.worst_at) : '') + ' (before charges)</div>';
             return wrap(h, col + '55');
@@ -5375,12 +5376,13 @@ const app = {
             h += row(n0(t.atm) + ' CE', '9:16 AM', n2(t.atm_ce), '');
             h += row(n0(t.atm) + ' PE', '9:16 AM', n2(t.atm_pe), '');
             h += row('Straddle (CE + PE)', '', n2(t.straddle), '');
-            h += row('× 2', '', n2(t.width), 'rounded down to 100 → <b>' + n0(t.dist) + ' points</b>');
+            h += row('× 2', '', n2(t.width), (t.day >= '2026-12-22' ? 'rounded (under 25 down, 25–50 → 50, over 50 up)' : 'rounded down to 100') + ' → <b>' + n0(t.dist) + ' points</b>');
             h += row('<span style="color:var(--red)">SELL</span> ' + n0(t.ce_strike) + ' CE', '9:20 AM', t.ce_entry ? n2(t.ce_entry) : '—', n0(t.atm) + ' + ' + n0(t.dist), true);
             h += row('<span style="color:var(--red)">SELL</span> ' + n0(t.pe_strike) + ' PE', '9:20 AM', t.pe_entry ? n2(t.pe_entry) : '—', n0(t.atm) + ' − ' + n0(t.dist), true);
             if (t.credit) h += row('Premium collected', '', n2(t.credit) + ' pts', rs(t.credit * (t.lot || 65)) + ' per lot');
             if (t.status === 'closed') {
-                h += row('BUY back both', '3:00 PM', n2(t.ce_exit) + ' + ' + n2(t.pe_exit), t.breached ? '⚠️ Nifty touched a sold strike today' : '');
+                const xt = t.exit_at ? (() => { const [a, b] = t.exit_at.split(':').map(Number); return ((a % 12) || 12) + ':' + String(b).padStart(2, '0') + (a < 12 ? ' AM' : ' PM'); })() : '3:00 PM';
+                h += row('BUY back both' + (t.exit_reason === 'stop loss' ? ' <span style="color:var(--red)">🛑 stop loss</span>' : ''), xt, n2(t.ce_exit) + ' + ' + n2(t.pe_exit), (t.exit_reason === 'stop loss' ? 'loss reached ₹1,500 per lot — both legs bought back' : '') + (t.breached ? (t.exit_reason === 'stop loss' ? ' · ' : '') + '⚠️ Nifty touched a sold strike' : ''));
                 if (t.worst < 0) h += row('Worst moment', '', '<span style="color:var(--red)">' + rs(t.worst) + '</span>', 'the deepest the trade went during the day', false);
             }
             h += '</tbody></table></div>';
@@ -5400,7 +5402,7 @@ const app = {
             if (sm) h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">' + tile('Days', sm.trades) + tile('Winning days', sm.win_pct + '%') + tile('Total P&L / lot', rs(sm.total), pc(sm.total), 'after charges') + tile('Worst day', rs(sm.worst), pc(sm.worst)) + '</div>';
             h += '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><thead><tr>' + ['Date', 'Open', 'Sold CE / PE', 'Collected', 'Bought back', 'P&L / lot'].map((x, i) => '<th style="' + th + (i > 2 ? ';text-align:right' : '') + '">' + x + '</th>').join('') + '</tr></thead><tbody>';
             rows.slice(0, 30).forEach(r => {
-                h += '<tr><td style="' + td + '">' + dS(r.day) + '</td><td style="' + td + '">' + n0(r.open) + '</td><td style="' + td + '">' + n0(r.ce_strike) + ' / ' + n0(r.pe_strike) + (r.breached ? ' ⚠️' : '') + '</td><td style="' + td + ';text-align:right">' + n2(r.credit) + '</td><td style="' + td + ';text-align:right">' + n2((r.ce_exit || 0) + (r.pe_exit || 0)) + '</td><td style="' + td + ';text-align:right;font-weight:800;color:' + pc(r.net) + '">' + rs(r.net) + '</td></tr>';
+                h += '<tr><td style="' + td + '">' + dS(r.day) + '</td><td style="' + td + '">' + n0(r.open) + '</td><td style="' + td + '">' + n0(r.ce_strike) + ' / ' + n0(r.pe_strike) + (r.breached ? ' ⚠️' : '') + '</td><td style="' + td + ';text-align:right">' + n2(r.credit) + '</td><td style="' + td + ';text-align:right">' + n2((r.ce_exit || 0) + (r.pe_exit || 0)) + '</td><td style="' + td + ';text-align:right;font-weight:800;color:' + pc(r.net) + '">' + (r.exit_reason === 'stop loss' ? '<span title="Stop loss hit" style="font-size:10px;color:var(--red);margin-right:4px">SL</span>' : '') + rs(r.net) + '</td></tr>';
             });
             return h + '</tbody></table></div>';
         };
@@ -5436,9 +5438,10 @@ const app = {
                 + tile('Average win', rs(s.avg_win), 'var(--green)') + tile('Average loss', rs(s.avg_loss), 'var(--red)')
                 + tile('Worst day', rs(s.worst), 'var(--red)') + tile('Biggest fall from peak', rs(s.max_dd), 'var(--red)')
                 + tile('Days Nifty touched a sold strike', s.breach_days, s.breach_days ? 'var(--red)' : null, Math.round(s.breach_days / s.trades * 100) + '% of days')
-                + tile('Typical distance', '±' + n0(s.avg_dist), null, 'avg premium ' + n2(s.avg_credit) + ' pts') + '</div>';
+                + tile('Typical distance', '±' + n0(s.avg_dist), null, 'avg premium ' + n2(s.avg_credit) + ' pts')
+                + (s.stopped !== undefined ? tile('Stopped out at −₹1,500', s.stopped, s.stopped ? 'var(--red)' : null, Math.round(s.stopped / s.trades * 100) + '% of days') : '') + '</div>';
             const o = m.old_rule_summary;
-            if (o) h += '<div style="font-size:12.5px;margin-top:8px;padding:9px 12px;border-radius:10px;border:1px dashed var(--border-color)">⚖️ <b>Old rule for comparison</b> (always the nearest expiry, also on Monday and expiry day): '
+            if (o) h += '<div style="font-size:12.5px;margin-top:8px;padding:9px 12px;border-radius:10px;border:1px dashed var(--border-color)">⚖️ <b>Original rule for comparison</b> (always the nearest expiry, rounded down to 100, no stop loss): '
                 + 'total <b style="color:' + pc(o.total) + '">' + rs(o.total) + '</b>, winning days ' + o.win_pct + '%, worst day <span style="color:var(--red)">' + rs(o.worst) + '</span>, typical distance ±' + n0(o.avg_dist) + '. '
                 + 'New rule: total <b style="color:' + pc(s.total) + '">' + rs(s.total) + '</b> — <b style="color:' + pc(s.total - o.total) + '">' + (s.total >= o.total ? 'better by ' : 'worse by ') + rs(Math.abs(s.total - o.total)) + '</b> per lot over the period.</div>';
             h += curve(m.trades);
@@ -5465,7 +5468,8 @@ const app = {
                 + '<div class="section-title" style="margin:0">🎯 SD2 Intraday Strangle — Nifty (weekly expiry)</div>'
                 + '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;line-height:1.5">ATM = Nifty’s open. Add the ATM call and put at 9:16 AM, double it, round down to 100 points. '
                 + 'Sell the call that far above ATM and the put that far below at 9:20 AM. Buy both back at 3:00 PM. '
-                + '<b>On Mondays and on expiry day the trade uses the next week’s expiry</b> (the last two days’ contracts pay too little premium).</div>';
+                + '<b>On Mondays and on expiry day the trade uses the next week’s expiry.</b> Rounding: under 25 → down to the hundred, 25–50 → the fifty, over 50 → up to the next hundred (540 → 550, 560 → 600). '
+                + '<b>Stop loss:</b> both legs are bought back if the loss reaches ₹1,500 per lot.</div>';
             if (!d) h += '<div style="padding:24px;text-align:center;color:var(--text-secondary)"><span class="spinner"></span> Loading…</div>';
             else if (d.error) h += '<div style="padding:16px;color:var(--text-secondary);font-size:13px">' + d.error + (d.retry ? ' <button class="btn" id="sd2-retry" style="padding:4px 12px;font-size:12px;margin-left:6px">Try again</button>' : '') + '</div>';
             else h += todayHtml(d.today) + realHtml(d.real, d.real_summary) + modelHtml(d);

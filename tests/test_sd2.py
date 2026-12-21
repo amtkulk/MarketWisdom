@@ -13,8 +13,17 @@ import database; database.init_db()
 import angel, sd2
 
 # ── rule arithmetic ──
-assert sd2.distance(330) == 600, sd2.distance(330)          # the owner's example: 150 + 180 → 660 → 600
-assert sd2.distance(349.9) == 600 and sd2.distance(350) == 700 and sd2.distance(20) == 100
+assert sd2.distance(330, 1) == 600, sd2.distance(330, 1)    # original rule: 150 + 180 → 660 → 600 (round down)
+assert sd2.distance(349.9, 1) == 600 and sd2.distance(350, 1) == 700 and sd2.distance(20, 1) == 100
+# rule 3 (owner's bands): under 25 → down, 25-50 → 50, over 50 → up to the next hundred
+for x2, want in ((500, 500), (524, 500), (525, 550), (540, 550), (550, 550), (551, 600), (560, 600), (599, 600), (600, 600), (624, 600), (660, 700), (456, 500), (430, 450), (420, 400)):
+    assert sd2.distance(x2 / 2, 3) == want, (x2, sd2.distance(x2 / 2, 3), want)
+assert sd2.distance(330) == 700                                # default = current rule
+rec_ = {"credit": 20.0, "lot": 65}
+ce_ = {"09:20": (0, 0, 0, 1.0), "09:21": (0, 0, 0, 8.0), "10:00": (0, 0, 0, 20.0), "10:01": (0, 0, 0, 40.0)}
+pe_ = {"09:20": (0, 0, 0, 1.0), "09:21": (0, 0, 0, 10.0), "10:00": (0, 0, 0, 20.0), "10:01": (0, 0, 0, 5.0)}
+assert sd2._sl_hit(rec_, ce_, pe_) == ("10:01", 40.0, 5.0)    # 10:00 = −₹1,300 (no), 10:01 = −₹1,625 (yes)
+assert sd2._sl_hit(rec_, ce_, pe_, upto="10:00") is None
 assert sd2.atm(25912) == 25900 and sd2.atm(25930) == 25950
 # Black-76 put-call parity
 F, K, T = 26000.0, 25800.0, 5 / 365
@@ -32,7 +41,7 @@ assert sd2.trade_expiry(D(2026, 12, 21), L2) == "2026-12-29" and sd2.trade_expir
 assert sd2.trade_expiry(D(2026, 12, 22), L2) == "2026-12-29"                                                              # expiry day
 assert sd2.trade_expiry(D(2026, 12, 23), L2) == "2026-12-29" and sd2.trade_expiry(D(2026, 12, 24)) == "2026-12-29"      # Wed/Thu: as before
 assert sd2.trade_expiry(D(2026, 12, 21), L2, rule=1) == "2026-12-22"
-assert sd2.rule_for(D(2026, 12, 21)) == 1 and sd2.rule_for(D(2026, 12, 22)) == 2
+assert sd2.rule_for(D(2026, 12, 21)) == 1 and sd2.rule_for(D(2026, 12, 22)) == sd2.RULE_VERSION == 3
 sd2._trading = lambda d: d.weekday() < 5 and d != dt.date(2026, 12, 29)                                                   # holiday Tuesday → Monday expiry
 assert sd2.trade_expiry(D(2026, 12, 24)) == "2026-12-28"                                                                  # 4 days away: keep
 assert sd2.trade_expiry(D(2026, 12, 28)) == "2027-01-05"                                                                  # expiry day (Mon) → next
@@ -122,11 +131,24 @@ assert r["status"] == "set" and r["atm"] == 25900, r
 c916 = opt_px(angel.chain_contracts("NIFTY", EXP)[25900]["CE"], DAY, dt.time(9, 16))
 p916 = opt_px(angel.chain_contracts("NIFTY", EXP)[25900]["PE"], DAY, dt.time(9, 16))
 assert abs(r["straddle"] - (c916 + p916)) < 0.02, (r["straddle"], c916, p916)
-assert r["dist"] == sd2.distance(c916 + p916)
+assert r["dist"] == sd2.distance(c916 + p916, 1)              # 10 Dec: before the new rules
 assert r["ce_strike"] == 25900 + r["dist"] and r["pe_strike"] == 25900 - r["dist"], r
 assert isinstance(r["ce_strike"], int)
 r = sd2.build_day(DAY, at(11, 0))
 assert r["status"] == "open" and r["credit"] > 0 and "live" not in r, r
+# stop loss while open: exits at the first minute the loss reaches the limit (forced here), then restore
+saved_open, _ = database.get_screener_results("sd2:" + DAY.isoformat())
+_slf, _slp = sd2.SL_FROM, sd2.SL_PER_LOT
+sd2.SL_FROM, sd2.SL_PER_LOT = DAY, -10 ** 9
+assert sd2.check_sl(DAY, at(9, 21)) is None or True
+database.save_screener_results("sd2:" + DAY.isoformat(), saved_open)
+x = sd2.check_sl(DAY, at(10, 30))
+assert x and x["status"] == "closed" and x["exit_reason"] == "stop loss" and x["exit_at"] == "09:21" and x["net"] is not None, x
+assert sd2._final(x)["exit_reason"] == "stop loss" and sd2._final(x)["at"] == "9:21 AM"
+sd2.SL_FROM, sd2.SL_PER_LOT = DAY + dt.timedelta(days=1), _slp
+assert sd2.check_sl(DAY, at(10, 30)) is None                    # before SL_FROM: never
+sd2.SL_FROM = _slf
+database.save_screener_results("sd2:" + DAY.isoformat(), saved_open)
 # running P&L for the page: live quotes, cached and shared
 qcalls = []
 _q = angel.quotes
@@ -200,11 +222,13 @@ assert len(calls) <= 2 * (366 // sd2.CHUNK_DAYS + 2), len(calls)          # 28-d
 bt = sd2.view()["model"]
 s = bt["summary"]
 assert s and 240 <= s["trades"] <= 262, s
-assert all(t["dist"] % 100 == 0 and t["ce_strike"] - t["atm"] == t["dist"] for t in bt["trades"])
+assert all(t["dist"] % 50 == 0 and t["ce_strike"] - t["atm"] == t["dist"] for t in bt["trades"])
 assert sum(m["trades"] for m in bt["months"]) == s["trades"] and len(bt["months"]) in (12, 13)
 assert abs(sum(t["net"] for t in bt["trades"]) - s["total"]) <= 1
 assert all(t["dte"] >= 2 for t in bt["trades"]), [t for t in bt["trades"] if t["dte"] < 2][:2]          # rule 2: never the last two days
-assert bt["rule"] == 2 and bt["old_rule_summary"]["trades"] == bt["summary"]["trades"]
+assert bt["rule"] == sd2.RULE_VERSION and bt["old_rule_summary"]["trades"] == bt["summary"]["trades"] and "stopped" in bt["summary"]
+assert all((t["net"] >= -sd2.SL_PER_LOT - 200) for t in bt["trades"]), min(t["net"] for t in bt["trades"])      # stop loss caps the day (plus charges)
+assert all(t["stopped"] == (t["worst"] <= -sd2.SL_PER_LOT) for t in bt["trades"])
 calls.clear()
 bt90 = sd2.backtest(days=90, n=at(18, 0))
 assert len(calls) == 0, len(calls)                     # history is kept in the database
