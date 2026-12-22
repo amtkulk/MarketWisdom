@@ -164,12 +164,65 @@ assert len(calls) > n1 and all(s0 >= "10:4" for _, s0 in calls[n1:]), calls[n1:]
 # a day closed partly on quotes is not final: rebuilt from candles later
 sd2._day_candles = refuse
 M._cc.clear()
+before = database.get_screener_results("sd2m:" + DAY2.isoformat())[0]
+try:
+    M.build_day(DAY2, at2(15, 5)); raise AssertionError("closed the day with prices missing after 11:00")
+except RuntimeError as e:
+    assert "Waiting for Angel" in str(e)
+assert database.get_screener_results("sd2m:" + DAY2.isoformat())[0] == before          # last good record kept
+for m in MIN:                                                                          # quotes for the rest of the day
+    if "11:00" < m <= "15:01":
+        M._qm[0] = m
+        M.record_tick(dt.datetime.combine(DAY2, dt.datetime.strptime(m, "%H:%M").time()) + dt.timedelta(seconds=55))
 cq = M.build_day(DAY2, at2(15, 5))
 assert cq["status"] == "closed" and cq["from_quotes"] and cq.get("note") and not M._done(cq)
 sd2._day_candles = day_candles
 M._cc.clear()
 cf = M.build_day(DAY2, at2(16, 0))
 assert cf["status"] == "closed" and not cf["from_quotes"] and M._done(cf)
+# 22 Dec 2026 as it happened: Nifty opened 25,570.90, fell, sat near 25,280 around 12:30-13:30, closed ~25,420.
+# Angel gave Nifty and the first two calls but refused the NEXT call strike: the day must wait, not close with 1 shift.
+DAY3 = dt.date(2026, 12, 23)
+def p22(m):
+    if m < "09:27": return 25560.0
+    if m < "12:00": return 25427.0
+    if m < "13:30": return 25283.0
+    return 25420.7
+def c22(exch, token, d, start=dt.time(9, 15), end=dt.time(15, 1)):
+    if token == "T26050CE" and c22.refuse:
+        raise angel.AngelError("Angel One's minute-price service is limiting requests — pausing 120 s before asking again")
+    s0, s1 = start.strftime("%H:%M"), end.strftime("%H:%M")
+    out = {}
+    for m in MIN:
+        if s0 <= m < s1:
+            if token == "99926000":
+                v = p22(m)
+            else:
+                k, t = int(token[1:6]), token[6:]
+                v = max(0.0, (p22(m) - k) if t == "CE" else (k - p22(m))) + 8.0
+            out[m] = (v, v, v, v)
+    return out
+c22.refuse = True
+sd2._day_candles = c22
+M._cc.clear()
+database.save_screener_results("sd2:" + DAY3.isoformat(), {"day": DAY3.isoformat(), "expiry": "2026-12-29", "open": 25570.9, "atm": 25550, "dist": 700,
+    "ce_strike": 26250, "pe_strike": 24850, "ce_token": "T26250CE", "pe_token": "T24850PE", "ce_entry": 11.0, "pe_entry": 15.0, "credit": 26.0, "lot": 65, "status": "closed"})
+at3 = lambda h, m: dt.datetime.combine(DAY3, dt.time(h, m))
+try:
+    M.build_day(DAY3, at3(19, 0)); raise AssertionError("finished 22 Dec without the 26050 CE prices")
+except RuntimeError as e:
+    assert "26050 CE" in str(e), e
+assert database.get_screener_results("sd2m:" + DAY3.isoformat())[0] is None
+c22.refuse = False
+M._cc.clear()
+r22 = M.build_day(DAY3, at3(19, 5))
+ce22 = [(x["at"], x["from"], x["to"]) for x in r22["events"] if x.get("leg") == "CE"]
+# below 25,470.90 from 9:27 -> 9:41; below 25,370.90 from 12:00 -> 12:14; below 25,270.90 never (25,283)
+assert ce22 == [("09:41", 26250, 26150), ("12:14", 26150, 26050)], ce22
+assert r22["status"] == "closed" and M._done(r22) and r22["fix"] == M.FIX
+# a record saved before the fix is rebuilt
+assert not M._done(dict(r22, fix=0)) and not M._done({k: v for k, v in r22.items() if k != "fix"})
+
 # Angel's candle service: after a refusal, no new request for 2 minutes
 import time as _tm
 sent = []

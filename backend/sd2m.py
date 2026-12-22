@@ -22,6 +22,7 @@ import threading
 import time
 
 STEP, SUSTAIN, MAX_ADJ = 100, 15, None          # None = no daily limit on adjustments
+FIX = 1                                          # records made before the missing-price fix (22 Dec 2026) are rebuilt
 RULES = 2                                        # 1 = max 2 a day (until 22 Dec 2026); 2 = no limit
 SL_PER_LOT = 1500
 MINUTES = ["%02d:%02d" % divmod(555 + i, 60) for i in range(375)]          # 09:15 … 15:29
@@ -241,23 +242,33 @@ def build_day(d, n=None):
     sk = angel.spot_key("NIFTY")
     tk = ticks(d)
     have_ticks = bool(tk["n"])
-    used_quotes, problem = [False], [None]
+    used_quotes, problem, missing = [False], [None], []
 
-    def merged(exch, tok, start, tick_vals):
-        """Candles where Angel gives them; this minute's recorded quote where it doesn't."""
+    def merged(exch, tok, start, tick_vals, label=None):
+        """Candles where Angel gives them; this minute's recorded quote where it doesn't.
+        If Angel refused and the recorded quotes don't reach the current minute, the series is
+        incomplete and the day must not be finished on it (that skipped a shift on 22 Dec)."""
+        failed = False
         try:
             rows = _candles(exch, tok, d, start, end_t, n, have_ticks)
         except Exception as e:
             problem[0] = str(e)[:140]
-            rows = {}
+            rows, failed = {}, True
+            c = _cc.get((exch, str(tok), d.isoformat()))
+            if c and c["rows"]:
+                rows = dict(c["rows"])          # what we already had; the rest must come from quotes
         out = _rows_from({m: v for m, v in (tick_vals or {}).items() if m <= upto})
         last = max(rows) if rows else ""
         if any(m > last for m in out):
             used_quotes[0] = True
         out = {m: v for m, v in out.items() if m > last}
         out.update(rows)
+        reach = max(out) if out else ""
+        lim = (dt.datetime.combine(d, dt.datetime.strptime(upto, "%H:%M").time()) - dt.timedelta(minutes=3)).strftime("%H:%M")
+        if failed and reach < lim:
+            missing.append(label or str(tok))
         return out
-    nifty = merged(sk[0], sk[1], dt.time(9, 15), tk["n"])
+    nifty = merged(sk[0], sk[1], dt.time(9, 15), tk["n"], "Nifty")
     if not nifty:
         if problem[0]:
             raise RuntimeError(problem[0])
@@ -274,17 +285,20 @@ def build_day(d, n=None):
                 tok = base_rec["pe_token"]
             else:
                 tok = c[0] if c else None
-            cache[(k, t)] = _series(merged("NFO", tok, dt.time(9, 20), tk["o"].get(str(tok)))) if tok else (lambda m: None)
+            cache[(k, t)] = _series(merged("NFO", tok, dt.time(9, 20), tk["o"].get(str(tok)), "%d %s" % (k, t))) if tok else (lambda m: None)
         return cache[(k, t)](m)
     spot = _series(nifty)
     lot = base_rec.get("lot") or 65
     r = run_day(price, spot, base_rec["ce_strike"], base_rec["pe_strike"], base_rec["ce_entry"], base_rec["pe_entry"],
                 base_rec["open"], lot, upto=upto, final=final)
+    if missing:
+        # keep the last good record; try again on the next update
+        raise RuntimeError("Waiting for Angel's minute prices for %s (%s)" % (", ".join(missing), problem[0] or "not available yet"))
     r = _money(r, lot)
     r.update(day=d.isoformat(), expiry=base_rec["expiry"], open=base_rec["open"], atm=base_rec["atm"], dist=base_rec["dist"],
              entry={"ce_strike": base_rec["ce_strike"], "pe_strike": base_rec["pe_strike"], "ce": base_rec["ce_entry"], "pe": base_rec["pe_entry"],
                     "credit": base_rec["credit"]}, lot=lot, updated=n.strftime("%I:%M %p"), rules=RULES,
-             from_quotes=used_quotes[0])
+             from_quotes=used_quotes[0], fix=FIX)
     if r["status"] == "closed" and used_quotes[0]:
         r["note"] = "Some minutes are from live quotes (Angel's minute-candle service was busy); rebuilt from candles when it allows."
     _db().save_screener_results(key, r)
@@ -294,7 +308,7 @@ def build_day(d, n=None):
 def _done(rec):
     """A closed record made under the current rules (older ones get rebuilt if their contracts still trade)."""
     return (isinstance(rec, dict) and rec.get("status") == "closed" and rec.get("rules", 1) == RULES
-            and not rec.get("from_quotes"))
+            and not rec.get("from_quotes") and rec.get("fix", 0) >= FIX)
 
 
 def records(n=None, days=40):
@@ -499,6 +513,10 @@ def view():
                 today = dict(today, stale="Prices last updated %s. %s." % (today["as_of"], why))
         except (TypeError, ValueError):
             pass
+    if today.get("status") == "closed" and not _done(today):
+        lt = _state.get("last_try") or {}
+        why = lt.get("message") if lt.get("day") == today.get("day") and lt.get("message") else ""
+        today = dict(today, stale="Being rebuilt with complete minute prices — the result below may change. " + (why or ""))
     real = [r for r in records(n) if r.get("status") == "closed"]
     import sd2
     rs = None
