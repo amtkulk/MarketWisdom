@@ -33,11 +33,12 @@ const SD2M = {
     },
 
     paint() {
-        const d = this.d || {}, R = d.rules || { step: 100, sustain_min: 15, max_adj: 2, sl_per_lot: 1500 };
+        const d = this.d || {}, R = d.rules || { step: 100, sustain_min: 15, max_adj: null, sl_per_lot: 1500 };
         let h = '<div class="card" style="padding:16px 18px;border-top:3px solid #7c3aed">'
             + '<div class="section-title" style="margin:0">🧪 Modified SD2 — strangle that adjusts with the market</div>'
             + '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;line-height:1.55">Same entry as SD2 above (same strikes, sold at 9:20 AM). Then: if Nifty closes <b>' + R.step + '+ points below</b> its base (the open) for <b>' + R.sustain_min + ' one-minute candles in a row</b>, the call is moved ' + R.step + ' points closer and the base drops ' + R.step + '; '
-            + 'if it holds <b>' + R.step + '+ points above</b> the base, the put is moved ' + R.step + ' points closer and the base rises ' + R.step + '. At most <b>' + R.max_adj + ' adjustments</b> a day. '
+            + 'if it holds <b>' + R.step + '+ points above</b> the base, the put is moved ' + R.step + ' points closer and the base rises ' + R.step + '. '
+            + (R.max_adj ? 'At most <b>' + R.max_adj + ' adjustments</b> a day. ' : 'Every further ' + R.step + ' points (held 15 min) shifts again — <b>no limit</b> on adjustments. ')
             + '<b>Stop loss ' + this.rs(-R.sl_per_lot) + ' per lot</b> on the total (booked + open), no profit cap, exit at <b>3:00 PM</b>. Paper record — no real orders.</div>';
         if (d.error) h += '<div style="padding:14px;color:var(--text-secondary);font-size:13px">' + this.e(d.error) + '</div>';
         else h += this.today(d.today || {}, R) + this.real(d.real, d.real_summary) + this.model(d);

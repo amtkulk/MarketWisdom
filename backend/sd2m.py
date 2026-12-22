@@ -6,7 +6,8 @@ Entry exactly as SD2 (same strikes and 9:20 prices). Then, minute by minute unti
     sell a new call 100 points lower; the base moves down 100
   * Nifty closes 100+ points ABOVE the base for 15 one-minute candles in a row → buy back the put and
     sell a new put 100 points higher; the base moves up 100
-  * at most 2 adjustments a day; any candle back inside the level restarts the 15-minute count
+  * no limit on adjustments: every further 100 points (held 15 min) shifts again, until the stop loss
+    or 3 PM; any candle back inside the level restarts the 15-minute count
   * stop loss: total loss (booked + open) of ₹1,500 per lot closes everything; no profit cap
   * everything is bought back at 3:00 PM
 The plain SD2 section is not changed by this module.
@@ -20,7 +21,8 @@ import os
 import threading
 import time
 
-STEP, SUSTAIN, MAX_ADJ = 100, 15, 2
+STEP, SUSTAIN, MAX_ADJ = 100, 15, None          # None = no daily limit on adjustments
+RULES = 2                                        # 1 = max 2 a day (until 22 Dec 2026); 2 = no limit
 SL_PER_LOT = 1500
 MINUTES = ["%02d:%02d" % divmod(555 + i, 60) for i in range(375)]          # 09:15 … 15:29
 IDX = {m: i for i, m in enumerate(MINUTES)}
@@ -71,7 +73,7 @@ def run_day(price, spot_at, ce_k, pe_k, ce_e, pe_e, base, lot, upto="15:00", fin
             status, exit_at, reason = "closed", m, "stop loss"
             events.append({"at": m, "nifty": round(s, 2), "action": "stop loss — bought back both legs", "ce": cur["CE"], "pe": cur["PE"]})
             break
-        if adj < max_adj:
+        if max_adj is None or adj < max_adj:
             below = below + 1 if s <= base - STEP else 0
             above = above + 1 if s >= base + STEP else 0
             if below >= SUSTAIN or above >= SUSTAIN:
@@ -136,7 +138,7 @@ def build_day(d, n=None):
     n = n or now_ist()
     key = "sd2m:" + d.isoformat()
     saved, _ = _db().get_screener_results(key)
-    if isinstance(saved, dict) and saved.get("status") == "closed":
+    if _done(saved):
         return saved
     base_rec, _ = _db().get_screener_results("sd2:" + d.isoformat())
     if not (isinstance(base_rec, dict) and base_rec.get("ce_entry") and base_rec.get("pe_entry")):
@@ -172,9 +174,14 @@ def build_day(d, n=None):
     r = _money(r, lot)
     r.update(day=d.isoformat(), expiry=base_rec["expiry"], open=base_rec["open"], atm=base_rec["atm"], dist=base_rec["dist"],
              entry={"ce_strike": base_rec["ce_strike"], "pe_strike": base_rec["pe_strike"], "ce": base_rec["ce_entry"], "pe": base_rec["pe_entry"],
-                    "credit": base_rec["credit"]}, lot=lot, updated=n.strftime("%I:%M %p"))
+                    "credit": base_rec["credit"]}, lot=lot, updated=n.strftime("%I:%M %p"), rules=RULES)
     _db().save_screener_results(key, r)
     return r
+
+
+def _done(rec):
+    """A closed record made under the current rules (older ones get rebuilt if their contracts still trade)."""
+    return isinstance(rec, dict) and rec.get("status") == "closed" and rec.get("rules", 1) == RULES
 
 
 def records(n=None, days=40):
@@ -198,7 +205,7 @@ def backfill(n=None):
     for _ in range(10):
         rec, _ = _db().get_screener_results("sd2:" + d.isoformat())
         mine, _ = _db().get_screener_results("sd2m:" + d.isoformat())
-        if isinstance(rec, dict) and rec.get("ce_entry") and rec.get("expiry") in exps and not (isinstance(mine, dict) and mine.get("status") == "closed"):
+        if isinstance(rec, dict) and rec.get("ce_entry") and rec.get("expiry") in exps and not _done(mine):
             try:
                 if build_day(d, n).get("status") == "closed":
                     made += 1
@@ -325,7 +332,7 @@ def backtest(days=365, n=None):
     s["avg_adj"] = round(sum(t["adjustments"] for t in adj) / len(adj), 2)
     ps = sd2.summarize(plain)
     ps["stopped"] = sum(1 for t in plain if t["stopped"])
-    out = {"built": n.strftime("%d %b %Y, %I:%M %p"), "lot": lot, "summary": s, "plain_summary": ps, "months": sd2.monthly(adj),
+    out = {"built": n.strftime("%d %b %Y, %I:%M %p"), "lot": lot, "rules": RULES, "summary": s, "plain_summary": ps, "months": sd2.monthly(adj),
            "trades": adj, "first": adj[0]["day"], "last": adj[-1]["day"],
            "partial": ("Angel One stopped answering part-way (%s); this covers the days fetched so far." % problem) if problem else None}
     _db().save_screener_results("sd2m_backtest", out)
@@ -373,6 +380,8 @@ def view():
         rs = sd2.summarize([dict(r, credit=(r.get("entry") or {}).get("credit", 0), breached=False) for r in reversed(real)])
         rs["adj_days"] = sum(1 for r in real if r.get("adjustments"))
     bt = get_backtest()
+    if bt and bt.get("rules", 1) != RULES:
+        bt = None                                  # made under the old rules: being rebuilt
     return {"now": n.strftime("%I:%M %p"), "today": today, "real": real, "real_summary": rs, "model": bt,
             "model_running": _state["bt_running"], "model_error": _state["bt_err"],
             "rules": {"step": STEP, "sustain_min": SUSTAIN, "max_adj": MAX_ADJ, "sl_per_lot": SL_PER_LOT}}
@@ -389,7 +398,7 @@ def _loop():
                 d = n.date()
                 if sd2._trading(d) and dt.time(9, 22) <= n.time() <= dt.time(23, 0):
                     mine, _ = _db().get_screener_results("sd2m:" + d.isoformat())
-                    if not (isinstance(mine, dict) and mine.get("status") == "closed"):
+                    if not _done(mine):
                         with _lock:
                             try:
                                 r = build_day(d, n)
@@ -400,7 +409,7 @@ def _loop():
                                 _state["last_try"] = {"day": d.isoformat(), "message": "Last try failed: %s" % str(e)[:120]}
                                 raise
                 b = get_backtest()
-                if not _state["bt_running"] and (not b or (sd2._trading(d) and n.time() >= dt.time(15, 20) and b.get("last", "") < (d - dt.timedelta(days=1)).isoformat())):
+                if not _state["bt_running"] and (not b or b.get("rules", 1) != RULES or (sd2._trading(d) and n.time() >= dt.time(15, 20) and b.get("last", "") < (d - dt.timedelta(days=1)).isoformat())):
                     with _lock:
                         backfill(n)
                     run_backtest_bg()

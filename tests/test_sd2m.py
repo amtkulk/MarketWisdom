@@ -1,4 +1,4 @@
-"""Modified SD2: 15-minute sustain, CE/PE shifts, max 2 a day, stop loss, 3 PM exit, live record, 1-year estimate, route."""
+"""Modified SD2: 15-minute sustain, CE/PE shifts, no daily limit, stop loss, 3 PM exit, live record, 1-year estimate, route."""
 import sys, os, types, math, datetime as dt
 sys.path.insert(0, "/home/claude/marketwisdom/backend")
 os.makedirs("/home/claude/mwtest/runs/sd2m", exist_ok=True)
@@ -41,9 +41,20 @@ assert e[0]["at"] == "10:14" and e[0]["leg"] == "CE" and e[0]["from"] == 26100 a
 assert e[1]["at"] == "11:14" and e[1]["leg"] == "PE" and e[1]["from"] == 25200 and e[1]["to"] == 25300 and e[1]["new_base"] == 25720, e
 assert r["adjustments"] == 2 and r["status"] == "closed" and r["reason"] == "3 PM" and r["exit_at"] == "15:00"
 assert r["legs"]["CE"]["strike"] == 26000 and r["legs"]["PE"]["strike"] == 25300
-# 3) max 2 a day: a third qualifying fall does nothing
-sp3 = path([("10:00", "10:59", 25600), ("11:00", "11:40", 25730), ("12:00", "13:00", 25500)])
-assert M.run_day(price_for(sp3), sp3, 26100, 25200, 5.0, 5.0, 25720, 65)["adjustments"] == 2
+# 3) no daily limit: a third (and fourth) qualifying move shifts again
+sp3 = path([("10:00", "10:59", 25600), ("11:00", "11:40", 25730), ("12:00", "15:29", 25500)])
+r3 = M.run_day(price_for(sp3), sp3, 26100, 25200, 5.0, 5.0, 25720, 65)
+assert r3["adjustments"] == 4 and r3["events"][-1].get("leg") and [x["at"] for x in r3["events"] if x.get("leg")] == ["10:14", "11:14", "12:14", "12:29"], r3["events"]
+assert r3["legs"]["CE"]["strike"] == 25800 and r3["legs"]["PE"]["strike"] == 25300 and r3["base"] == 25520
+# 3b) the user's example: open 25,570, sold 26,200 CE; below 25,470 for 15 min -> 26,100; below 25,370 -> 26,000; below 25,270 -> 25,900
+spx = path([("10:00", "10:59", 25460), ("11:00", "11:59", 25360), ("12:00", "15:29", 25260)], default=25560)
+rx = M.run_day(price_for(spx), spx, 26200, 25000, 5.0, 5.0, 25570, 65)
+ce = [(x["at"], x["from"], x["to"]) for x in rx["events"] if x.get("leg") == "CE"]
+assert ce == [("10:14", 26200, 26100), ("11:14", 26100, 26000), ("12:14", 26000, 25900)], ce
+assert rx["base"] == 25270 and rx["reason"] == "3 PM"
+# the plain comparison still makes no adjustments; a cap can still be passed in
+assert M.run_day(price_for(sp3), sp3, 26100, 25200, 5.0, 5.0, 25720, 65, max_adj=0)["adjustments"] == 0
+assert M.run_day(price_for(sp3), sp3, 26100, 25200, 5.0, 5.0, 25720, 65, max_adj=2)["adjustments"] == 2
 # 4) 14 minutes below then back inside → no shift (count restarts)
 sp4 = path([("10:00", "10:13", 25600), ("10:20", "10:33", 25600)])
 r4 = M.run_day(price_for(sp4), sp4, 26100, 25200, 5.0, 5.0, 25720, 65)
@@ -118,7 +129,7 @@ database.save_screener_results("sd2m_paths", P)
 b = M.backtest(days=365, n=dt.datetime(2026, 12, 19, 10, 0))
 s, ps = b["summary"], b["plain_summary"]
 assert 250 <= s["trades"] <= 262 and ps["trades"] == s["trades"], (s["trades"], ps["trades"])
-assert s["adj_days"] > 0 and 0 < s["avg_adj"] <= 2 and all(t["adjustments"] <= 2 for t in b["trades"])
+assert s["adj_days"] > 0 and 0 < s["avg_adj"] and b["rules"] == M.RULES
 assert all(t["net"] >= -1500 - 400 for t in b["trades"]), min(t["net"] for t in b["trades"])           # stop loss caps the day (+ slippage/charges)
 assert any(t["stopped"] for t in b["trades"]) and s["stopped"] >= 1
 assert b["months"] and b["first"] <= b["last"] and not b["partial"]
