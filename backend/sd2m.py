@@ -132,6 +132,94 @@ def _series(rows):
     return at
 
 
+# ── live minute prices ───────────────────────────────────────────────────
+# Angel has two services: live quotes (what SD2's running P&L uses) and minute candles (history).
+# The candle service has a much tighter limit; when it refuses, the day is replayed from the
+# quotes recorded here once a minute (Nifty + the strikes the trade can move to).
+TICK_KEY = "sd2m_ticks:"
+BAND = 12                       # strikes recorded on each side: entry strike and 12 shifts of 100
+CANDLE_EVERY = 600              # while quotes are being recorded, ask for candles at most every 10 min
+_cc = {}                        # (exch, token, day) -> {"rows", "last", "at", "complete"}
+
+
+def ticks(d):
+    t, _ = _db().get_screener_results(TICK_KEY + d.isoformat())
+    return t if isinstance(t, dict) else {"n": {}, "o": {}}
+
+
+def record_tick(n=None):
+    """Store this minute's Nifty and option prices from Angel's live quotes (one request)."""
+    import angel
+    n = n or now_ist()
+    d = n.date()
+    sk = angel.spot_key("NIFTY")
+    keys, toks = [sk], {}
+    rec, _ = _db().get_screener_results("sd2:" + d.isoformat())
+    if isinstance(rec, dict) and rec.get("ce_strike") and rec.get("expiry"):
+        chain = angel.chain_contracts("NIFTY", rec["expiry"]) or {}
+        for i in range(BAND + 1):
+            for k, t in ((rec["ce_strike"] - STEP * i, "CE"), (rec["pe_strike"] + STEP * i, "PE")):
+                c = (chain.get(float(k)) or {}).get(t)
+                if c:
+                    toks[str(c[0])] = ("NFO", c[0])
+        toks[str(rec["ce_token"])] = ("NFO", rec["ce_token"])
+        toks[str(rec["pe_token"])] = ("NFO", rec["pe_token"])
+    keys += list(toks.values())
+    q = angel.quotes(keys, max_age=20)
+    m = n.strftime("%H:%M")
+    t = ticks(d)
+    s = (q.get(sk) or {}).get("ltp")
+    if s:
+        t["n"][m] = s
+    for tok, key in toks.items():
+        v = (q.get(key) or {}).get("ltp")
+        if v is not None:
+            t["o"].setdefault(tok, {})[m] = v
+    _db().save_screener_results(TICK_KEY + d.isoformat(), t)
+    return t
+
+
+def _tick_loop():
+    import angel
+    import sd2
+    while True:
+        n = now_ist()
+        time.sleep(max(1.0, 55 - n.second - n.microsecond / 1e6) if n.second < 55 else 60 - n.second + 55)
+        n = now_ist()
+        try:
+            if angel.configured() and sd2._trading(n.date()) and dt.time(9, 15) <= n.time() <= dt.time(15, 1):
+                record_tick(n)
+        except Exception as e:
+            print(f"[SD2m] tick: {e}")
+
+
+def _rows_from(vals):
+    return {m: (v, v, v, v) for m, v in (vals or {}).items()}
+
+
+def _candles(exch, tok, d, start, end_t, n, have_ticks):
+    """Minute candles, remembered between updates so only the new minutes are asked for."""
+    import sd2
+    for k in [k for k in _cc if k[2] != d.isoformat()]:
+        _cc.pop(k, None)
+    c = _cc.setdefault((exch, str(tok), d.isoformat()), {"rows": {}, "last": None, "at": 0.0, "complete": False})
+    if c["complete"]:
+        return c["rows"]
+    if have_ticks and c["rows"] and d == n.date() and n.time() < dt.time(15, 1) and time.time() - c["at"] < CANDLE_EVERY:
+        return c["rows"]
+    s = start
+    if c["last"]:
+        h, mi = map(int, c["last"].split(":"))
+        s = max(start, (dt.datetime.combine(d, dt.time(h, mi)) - dt.timedelta(minutes=3)).time())
+    rows = sd2._day_candles(exch, tok, d, start=s, end=end_t)
+    c["rows"].update(rows)
+    c["at"] = time.time()
+    if c["rows"]:
+        c["last"] = max(c["rows"])
+    c["complete"] = d < n.date() or (n.time() >= dt.time(15, 2) and end_t >= dt.time(15, 1))
+    return c["rows"]
+
+
 def build_day(d, n=None):
     """Modified-SD2 record for trading day d from real one-minute prices (as far as the clock allows)."""
     import angel
@@ -151,8 +239,28 @@ def build_day(d, n=None):
     final = (not today) or n.time() >= dt.time(15, 1)
     end_t = (dt.datetime.combine(d, dt.datetime.strptime(upto, "%H:%M").time()) + dt.timedelta(minutes=1)).time()
     sk = angel.spot_key("NIFTY")
-    nifty = sd2._day_candles(sk[0], sk[1], d, end=end_t)
+    tk = ticks(d)
+    have_ticks = bool(tk["n"])
+    used_quotes, problem = [False], [None]
+
+    def merged(exch, tok, start, tick_vals):
+        """Candles where Angel gives them; this minute's recorded quote where it doesn't."""
+        try:
+            rows = _candles(exch, tok, d, start, end_t, n, have_ticks)
+        except Exception as e:
+            problem[0] = str(e)[:140]
+            rows = {}
+        out = _rows_from({m: v for m, v in (tick_vals or {}).items() if m <= upto})
+        last = max(rows) if rows else ""
+        if any(m > last for m in out):
+            used_quotes[0] = True
+        out = {m: v for m, v in out.items() if m > last}
+        out.update(rows)
+        return out
+    nifty = merged(sk[0], sk[1], dt.time(9, 15), tk["n"])
     if not nifty:
+        if problem[0]:
+            raise RuntimeError(problem[0])
         return {"day": d.isoformat(), "status": "no_data", "message": "No Nifty minute prices yet."}
     chain = angel.chain_contracts("NIFTY", base_rec["expiry"]) or {}
     cache = {}
@@ -166,7 +274,7 @@ def build_day(d, n=None):
                 tok = base_rec["pe_token"]
             else:
                 tok = c[0] if c else None
-            cache[(k, t)] = _series(sd2._day_candles("NFO", tok, d, start=dt.time(9, 20), end=end_t)) if tok else (lambda m: None)
+            cache[(k, t)] = _series(merged("NFO", tok, dt.time(9, 20), tk["o"].get(str(tok)))) if tok else (lambda m: None)
         return cache[(k, t)](m)
     spot = _series(nifty)
     lot = base_rec.get("lot") or 65
@@ -175,14 +283,18 @@ def build_day(d, n=None):
     r = _money(r, lot)
     r.update(day=d.isoformat(), expiry=base_rec["expiry"], open=base_rec["open"], atm=base_rec["atm"], dist=base_rec["dist"],
              entry={"ce_strike": base_rec["ce_strike"], "pe_strike": base_rec["pe_strike"], "ce": base_rec["ce_entry"], "pe": base_rec["pe_entry"],
-                    "credit": base_rec["credit"]}, lot=lot, updated=n.strftime("%I:%M %p"), rules=RULES)
+                    "credit": base_rec["credit"]}, lot=lot, updated=n.strftime("%I:%M %p"), rules=RULES,
+             from_quotes=used_quotes[0])
+    if r["status"] == "closed" and used_quotes[0]:
+        r["note"] = "Some minutes are from live quotes (Angel's minute-candle service was busy); rebuilt from candles when it allows."
     _db().save_screener_results(key, r)
     return r
 
 
 def _done(rec):
     """A closed record made under the current rules (older ones get rebuilt if their contracts still trade)."""
-    return isinstance(rec, dict) and rec.get("status") == "closed" and rec.get("rules", 1) == RULES
+    return (isinstance(rec, dict) and rec.get("status") == "closed" and rec.get("rules", 1) == RULES
+            and not rec.get("from_quotes"))
 
 
 def records(n=None, days=40):
@@ -381,7 +493,10 @@ def view():
             if lag > 6 and today.get("day") == n.date().isoformat():
                 lt = _state.get("last_try") or {}
                 why = lt.get("message") if lt.get("day") == today["day"] and lt.get("message") else "catching up"
-                today = dict(today, stale="Prices last updated %s; %s." % (today["as_of"], why))
+                if "limiting" in why:
+                    why = ("Angel One's minute-price service is refusing requests (SD2 above uses live quotes, which still work). "
+                           "From now on this record also runs on live quotes recorded every minute")
+                today = dict(today, stale="Prices last updated %s. %s." % (today["as_of"], why))
         except (TypeError, ValueError):
             pass
     real = [r for r in records(n) if r.get("status") == "closed"]
@@ -420,7 +535,8 @@ def _loop():
                                 _state["last_try"] = {"day": d.isoformat(), "message": "Last try failed: %s" % str(e)[:120]}
                                 raise
                 b = get_backtest()
-                if not _state["bt_running"] and time.time() - _state["bt_failed_at"] > BT_RETRY and (not b or b.get("rules", 1) != RULES or (sd2._trading(d) and n.time() >= dt.time(15, 20) and b.get("last", "") < (d - dt.timedelta(days=1)).isoformat())):
+                market = sd2._trading(d) and dt.time(9, 0) <= n.time() <= dt.time(15, 35)
+                if not market and not _state["bt_running"] and time.time() - _state["bt_failed_at"] > BT_RETRY and (not b or b.get("rules", 1) != RULES or (sd2._trading(d) and n.time() >= dt.time(15, 20) and b.get("last", "") < (d - dt.timedelta(days=1)).isoformat())):
                     with _lock:
                         backfill(n)
                     run_backtest_bg()
@@ -435,3 +551,4 @@ def ensure_started():
         return
     _state["started"] = True
     threading.Thread(target=_loop, daemon=True, name="sd2m").start()
+    threading.Thread(target=_tick_loop, daemon=True, name="sd2m-ticks").start()

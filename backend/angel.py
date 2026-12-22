@@ -451,18 +451,27 @@ def contract(token, exch="NFO"):
 # ── historical candles ─────────────────────────────────────────────────────
 
 HIST = "/rest/secure/angelbroking/historical/v1/getCandleData"
-_hist_gap = {"at": 0.0}
+_hist_gap = {"at": 0.0, "limited": 0.0}
+HIST_COOLDOWN = 120          # after Angel refuses a candle request, wait this long before the next one
 
 
 def candles(exch, token, interval, start, end):
     """[[iso_time, open, high, low, close, volume], ...] from Angel's historical API.
     interval: ONE_MINUTE (max ~30 days per call), FIVE_MINUTE, ONE_DAY ...  start/end: datetimes (IST)."""
+    if time.time() - _hist_gap.get("limited", 0.0) < HIST_COOLDOWN:
+        # asking again while Angel is refusing only keeps the block going
+        raise AngelError("Angel One's minute-price service is limiting requests — pausing %d s before asking again" % HIST_COOLDOWN)
     wait = 0.4 - (time.time() - _hist_gap["at"])            # the API allows about 3 calls a second
     if wait > 0:
         time.sleep(wait)
     _hist_gap["at"] = time.time()
-    d = _call(HIST, {"exchange": exch, "symboltoken": str(token), "interval": interval,
-                     "fromdate": start.strftime("%Y-%m-%d %H:%M"), "todate": end.strftime("%Y-%m-%d %H:%M")})
+    try:
+        d = _call(HIST, {"exchange": exch, "symboltoken": str(token), "interval": interval,
+                         "fromdate": start.strftime("%Y-%m-%d %H:%M"), "todate": end.strftime("%Y-%m-%d %H:%M")})
+    except AngelError as e:
+        if "limiting" in str(e):
+            _hist_gap["limited"] = time.time()
+        raise
     return d or []
 
 

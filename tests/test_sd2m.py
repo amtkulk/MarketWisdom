@@ -109,6 +109,81 @@ c = M.build_day(DAY, at(15, 5))
 assert c["status"] == "closed" and c["adjustments"] == 2 and c["exit_at"] == "15:00" and c["net"] is not None and c["entry"]["credit"] == 10.0
 assert M.build_day(DAY, at(16, 0)) is not None and database.get_screener_results("sd2m:" + DAY.isoformat())[0]["status"] == "closed"
 assert M.build_day(dt.date(2026, 12, 15), at(16, 0))["status"] == "waiting"            # no SD2 record that day
+
+# ── when Angel's minute-candle service refuses: replay from live quotes recorded each minute ──
+DAY2 = dt.date(2026, 12, 22)
+database.save_screener_results("sd2:" + DAY2.isoformat(), dict(database.get_screener_results("sd2:" + DAY.isoformat())[0], day=DAY2.isoformat()))
+at2 = lambda h, m: dt.datetime.combine(DAY2, dt.time(h, m))
+def fake_quotes(keys, max_age=3.0):
+    m = M._qm[0]
+    out = {}
+    for k in keys:
+        if k[1] == "99926000":
+            out[k] = {"ltp": sp(m)}
+        else:
+            kk, t = int(k[1][1:6]), k[1][6:]
+            out[k] = {"ltp": max(0.0, (sp(m) - kk) if t == "CE" else (kk - sp(m))) + 5.0}
+    return out
+angel.quotes = fake_quotes
+M._qm = [None]
+for m in MIN:
+    if m > "11:00":
+        break
+    M._qm[0] = m
+    M.record_tick(dt.datetime.combine(DAY2, dt.datetime.strptime(m, "%H:%M").time()) + dt.timedelta(seconds=55))
+tk = M.ticks(DAY2)
+assert len(tk["n"]) == 106 and "T26000CE" in tk["o"] and "T25300PE" in tk["o"] and len(tk["o"]) == 25, (len(tk["n"]), len(tk["o"]))
+def refuse(*a, **k):
+    raise angel.AngelError("Angel One is limiting requests right now (HTTP 403) — trying again shortly")
+sd2._day_candles = refuse
+M._cc.clear()
+q = M.build_day(DAY2, at2(11, 0))
+assert q["status"] == "open" and q["from_quotes"] and q["adjustments"] == 1 and q["events"][0]["at"] == "10:14", q
+assert q["legs"]["CE"]["strike"] == 26000 and q["as_of"] == "11:00"
+# candles up to 10:05, quotes after: the same trade
+def early(exch, token, d, start=dt.time(9, 15), end=dt.time(15, 1)):
+    return day_candles(exch, token, d, start, min(end, dt.time(10, 6)))
+sd2._day_candles = early
+M._cc.clear()
+database.save_screener_results("sd2m:" + DAY2.isoformat(), None)
+q2 = M.build_day(DAY2, at2(11, 0))
+assert q2["from_quotes"] and q2["adjustments"] == 1 and q2["events"][0]["at"] == "10:14" and abs(q2["net"] - q["net"]) < 1
+# while quotes are being recorded, candles are asked for at most every 10 minutes, and only the new minutes
+calls = []
+def counting(exch, token, d, start=dt.time(9, 15), end=dt.time(15, 1)):
+    calls.append((token, start.strftime("%H:%M")))
+    return day_candles(exch, token, d, start, end)
+sd2._day_candles = counting
+M._cc.clear()
+M.build_day(DAY2, at2(10, 50)); n1 = len(calls)
+M.build_day(DAY2, at2(10, 52)); assert len(calls) == n1, "asked for candles again within 10 minutes"
+for _cv in M._cc.values():
+    _cv["at"] -= 700
+M.build_day(DAY2, at2(11, 0))
+assert len(calls) > n1 and all(s0 >= "10:4" for _, s0 in calls[n1:]), calls[n1:]          # only from the last minute held
+# a day closed partly on quotes is not final: rebuilt from candles later
+sd2._day_candles = refuse
+M._cc.clear()
+cq = M.build_day(DAY2, at2(15, 5))
+assert cq["status"] == "closed" and cq["from_quotes"] and cq.get("note") and not M._done(cq)
+sd2._day_candles = day_candles
+M._cc.clear()
+cf = M.build_day(DAY2, at2(16, 0))
+assert cf["status"] == "closed" and not cf["from_quotes"] and M._done(cf)
+# Angel's candle service: after a refusal, no new request for 2 minutes
+import time as _tm
+sent = []
+_oc = angel._call
+angel._call = lambda path, body: (sent.append(1), (_ for _ in ()).throw(angel.AngelError("Angel One is limiting requests right now (HTTP 403) — trying again shortly")))[1]
+angel._hist_gap["limited"] = 0.0
+for _ in range(3):
+    try:
+        angel.candles("NSE", "1", "ONE_MINUTE", dt.datetime(2026, 12, 22, 9, 15), dt.datetime(2026, 12, 22, 9, 30))
+    except angel.AngelError as e:
+        last_err = str(e)
+assert len(sent) == 1 and "pausing" in last_err, (sent, last_err)
+angel._call = _oc
+angel._hist_gap["limited"] = 0.0
 print("live:", c["adjustments"], c["net"], [x.get("action") for x in c["events"]])
 
 # ── 1-year estimate: real-looking minute paths + VIX ──
