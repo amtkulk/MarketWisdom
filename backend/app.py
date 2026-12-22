@@ -114,7 +114,7 @@ _auth_serializer = URLSafeTimedSerializer(APP_SECRET, salt="mw-auth-v1")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30      # 30 days
 
 # Comma-separated list of admin emails (case-insensitive).
-APP_VERSION = "v125"      # keep in step with frontend app.js VERSION (shown in the page footer)
+APP_VERSION = "v126"      # keep in step with frontend app.js VERSION (shown in the page footer)
 
 # Set on Azure as an env var: ADMIN_EMAILS=login4amit@gmail.com,other@gmail.com
 # Built-in admins (always), plus any extra emails from the ADMIN_EMAILS env var.
@@ -1779,31 +1779,29 @@ GLOBAL_ASSETS = [
 
 @cached(60)            # fresh values, but batch makes even a cache miss fast
 def fetch_global_market_data():
-    """All indices/commodities/FX in ONE batched yfinance call (was 16 separate calls)."""
+    """All indices/commodities/FX in two batched yfinance calls: 15-minute candles for the live price,
+    daily candles for official closes. See global_prices.py for how price and previous close are chosen."""
     import yfinance as yf
+    import global_prices
     from datetime import datetime, timezone
     symbols = [a[2] for a in GLOBAL_ASSETS]
-    df = None
+    df = intra = None
     try:
-        df = yf.download(symbols, period="5d", interval="1d", group_by="ticker",
+        df = yf.download(symbols, period="10d", interval="1d", group_by="ticker",
                          threads=True, progress=False, auto_adjust=False)
     except Exception:
         df = None
-
-    def last_two(sym):
-        try:
-            sub = df[sym]
-            closes = [float(x) for x in sub["Close"].tolist() if x == x]
-            if closes:
-                return closes[-1], (closes[-2] if len(closes) > 1 else closes[-1])
-        except Exception:
-            pass
-        return None, None
+    try:
+        intra = yf.download(symbols, period="5d", interval="15m", group_by="ticker", ignore_tz=False,
+                            threads=True, progress=False, auto_adjust=False, prepost=False)
+    except Exception as e:
+        print(f"[Global] intraday download failed: {e}")
+        intra = None
 
     groups = {"commodities": [], "asia": [], "europe": [], "us": [], "currencies": []}
     movers = []
     for group, name, sym, unit in GLOBAL_ASSETS:
-        curr, prev = last_two(sym)
+        curr, prev, _as_of = global_prices.quote(sym, intra, df)
         if curr is None:
             groups[group].append({"name": name, "price": "N/A", "change": 0, "pct": 0, "unit": unit})
             continue
