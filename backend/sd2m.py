@@ -26,7 +26,8 @@ RULES = 2                                        # 1 = max 2 a day (until 22 Dec
 SL_PER_LOT = 1500
 MINUTES = ["%02d:%02d" % divmod(555 + i, 60) for i in range(375)]          # 09:15 … 15:29
 IDX = {m: i for i, m in enumerate(MINUTES)}
-_state = {"started": False, "bt_running": False, "bt_err": None, "last_try": None}
+_state = {"started": False, "bt_running": False, "bt_err": None, "bt_failed_at": 0.0, "last_try": None}
+BT_RETRY = 30 * 60      # after a failed estimate, wait 30 min before trying again
 _lock = threading.Lock()
 
 
@@ -351,11 +352,11 @@ def run_backtest_bg():
     def go():
         _state["bt_running"], _state["bt_err"] = True, None
         try:
-            with _lock:
-                b = backtest()
+            b = backtest()                         # no lock: today's live record keeps updating meanwhile
             _beat(True, "estimate rebuilt · %d days" % b["summary"]["trades"])
         except Exception as e:
             _state["bt_err"] = str(e)[:200]
+            _state["bt_failed_at"] = time.time()
             print(f"[SD2m] backtest: {e}")
         finally:
             _state["bt_running"] = False
@@ -373,6 +374,16 @@ def view():
         lt = _state.get("last_try") or {}
         today = {"day": n.date().isoformat(), "status": "waiting",
                  "message": (lt.get("message") if lt.get("day") == n.date().isoformat() else None) or "Starts once SD2's 9:20 AM entry is recorded; updated every 2 minutes."}
+    if today.get("status") == "open" and today.get("as_of"):
+        try:
+            hm = min(n.time(), dt.time(15, 0))
+            lag = (hm.hour * 60 + hm.minute) - (int(today["as_of"][:2]) * 60 + int(today["as_of"][3:5]))
+            if lag > 6 and today.get("day") == n.date().isoformat():
+                lt = _state.get("last_try") or {}
+                why = lt.get("message") if lt.get("day") == today["day"] and lt.get("message") else "catching up"
+                today = dict(today, stale="Prices last updated %s; %s." % (today["as_of"], why))
+        except (TypeError, ValueError):
+            pass
     real = [r for r in records(n) if r.get("status") == "closed"]
     import sd2
     rs = None
@@ -409,7 +420,7 @@ def _loop():
                                 _state["last_try"] = {"day": d.isoformat(), "message": "Last try failed: %s" % str(e)[:120]}
                                 raise
                 b = get_backtest()
-                if not _state["bt_running"] and (not b or b.get("rules", 1) != RULES or (sd2._trading(d) and n.time() >= dt.time(15, 20) and b.get("last", "") < (d - dt.timedelta(days=1)).isoformat())):
+                if not _state["bt_running"] and time.time() - _state["bt_failed_at"] > BT_RETRY and (not b or b.get("rules", 1) != RULES or (sd2._trading(d) and n.time() >= dt.time(15, 20) and b.get("last", "") < (d - dt.timedelta(days=1)).isoformat())):
                     with _lock:
                         backfill(n)
                     run_backtest_bg()

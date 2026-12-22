@@ -53,6 +53,7 @@ const SD2M = {
         const c = t.status === 'closed' ? (t.reason === 'stop loss' ? ['🛑 Stop loss hit', '#dc2626'] : ['✅ Closed at 3:00 PM', '#7c3aed']) : (chip[t.status] || [t.status || '—', '#64748b']);
         let h = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:14px 0 8px"><div style="font-weight:800;font-size:14.5px">Today · ' + this.dS(t.day) + (t.expiry ? ' <span style="font-weight:600;font-size:12px;color:var(--text-secondary)">· expiry ' + this.dS(t.expiry) + ' · lot ' + t.lot + '</span>' : '') + '</div>'
             + '<span style="background:' + c[1] + '1a;color:' + c[1] + ';font-weight:700;font-size:12px;padding:4px 10px;border-radius:14px">' + c[0] + '</span></div>';
+        if (t.stale) h += '<div style="font-size:12.5px;color:#b45309;margin:0 0 8px">⚠️ ' + this.e(t.stale) + '</div>';
         if (!t.entry) return h + '<div style="padding:10px 2px;color:var(--text-secondary);font-size:13px">' + this.e(t.message || '') + '</div>';
         const TH = this.TH, TD = this.TD;
         h += '<div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:6px">Entry (from SD2): sold <b>' + this.n0(t.entry.ce_strike) + ' CE</b> at ' + this.n2(t.entry.ce) + ' and <b>' + this.n0(t.entry.pe_strike) + ' PE</b> at ' + this.n2(t.entry.pe) + ' · base ' + this.n2(t.open) + '</div>';

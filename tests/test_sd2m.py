@@ -147,4 +147,24 @@ A.current_user = lambda: {"email": "u@x", "is_admin": False}; A._session_user = 
 j = cl.get("/api/nifty/sd2m").get_json()
 assert j["today"]["status"] == "closed" and j["rules"]["sustain_min"] == 15
 assert cl.post("/api/nifty/sd2m/rebuild").status_code == 403
+# a slow 1-year estimate must not hold up today's live record (it shared a lock, freezing the page at 11:52)
+import time as _t
+_orig_bt = M.backtest
+M.backtest = lambda: (_t.sleep(1.5), {"summary": {"trades": 1}})[1]
+assert M.run_backtest_bg()
+_t.sleep(0.2)
+assert M._state["bt_running"] and M._lock.acquire(timeout=0.3), "estimate is holding the live record's lock"
+M._lock.release()
+while M._state["bt_running"]:
+    _t.sleep(0.1)
+M.backtest = _orig_bt
+# the page says when today's prices are behind
+day = at(13, 3).date().isoformat()
+database.save_screener_results("sd2m:" + day, {"day": day, "status": "open", "as_of": "11:52", "events": [], "legs": {}})
+M.now_ist = lambda: at(13, 3)
+M._state["last_try"] = {"day": day, "message": "Last try failed: rate limit"}
+st = M.view()["today"].get("stale") or ""
+assert "11:52" in st and "rate limit" in st, st
+database.save_screener_results("sd2m:" + day, {"day": day, "status": "open", "as_of": "13:01", "events": [], "legs": {}})
+assert not M.view()["today"].get("stale")
 print("SD2M OK")
