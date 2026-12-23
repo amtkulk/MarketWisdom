@@ -26,7 +26,7 @@ jobs:
           cache-dependency-path: backend/requirements.txt
 
       - name: Install requirements
-        run: pip install -r backend/requirements.txt
+        run: pip install -r backend/requirements.txt websockets   # websockets: the fake Angel One stream in tests/test_angel_ws.py
 
       - name: Check the JavaScript parses
         run: for f in frontend/*.js; do node -e "new (require('vm').Script)(require('fs').readFileSync('$f','utf8'))" || exit 1; done

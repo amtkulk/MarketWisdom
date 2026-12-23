@@ -23,9 +23,46 @@ const Auth = {
 
     save(token, user) { localStorage.setItem(this.KEY, JSON.stringify({ token, user })); },
 
+    // Google's sign-in script is only needed by visitors who aren't signed in, so it's loaded on demand.
+    _gsi: null,
+    loadGsi() {
+        if (window.google && google.accounts && google.accounts.id) return Promise.resolve();
+        return this._gsi = this._gsi || new Promise((res, rej) => {
+            const s = document.createElement('script');
+            s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
+            s.onload = () => res(); s.onerror = () => { this._gsi = null; rej(new Error('Google sign-in could not load')); };
+            document.head.appendChild(s);
+        });
+    },
+
+    // A small popup with Google's button (used by "Sign in" buttons around the site).
+    async promptSignIn() {
+        if (this.user()) return;
+        const old = document.getElementById('mw-signin'); if (old) old.remove();
+        const box = document.createElement('div');
+        box.id = 'mw-signin'; box.className = 'mw-modal'; box.style.display = 'flex';
+        box.innerHTML = '<div class="mw-modal-box" style="max-width:380px;text-align:center;padding:28px 22px">'
+            + '<div style="font-weight:800;font-size:19px;margin-bottom:6px">Sign in to Market Wisdom</div>'
+            + '<div class="muted" style="font-size:13px;margin-bottom:18px">Free. Unlocks SD2 strategies, open interest by strike, stock overview, paper trading and your watchlist.</div>'
+            + '<div id="mw-signin-btn" style="display:flex;justify-content:center;min-height:44px"><span class="spinner"></span></div>'
+            + '<button class="stk-link" style="margin-top:16px;border:none;background:none;cursor:pointer" id="mw-signin-x">Not now</button></div>';
+        document.body.appendChild(box);
+        const close = () => box.remove();
+        box.addEventListener('click', e => { if (e.target === box) close(); });
+        box.querySelector('#mw-signin-x').onclick = close;
+        try {
+            await this.loadGsi();
+            google.accounts.id.initialize({ client_id: GOOGLE_CLIENT_ID, callback: (r) => { close(); Auth.handleCredential(r); } });
+            const t = document.documentElement.getAttribute('data-theme') === 'dark' ? 'filled_black' : 'filled_blue';
+            google.accounts.id.renderButton(document.getElementById('mw-signin-btn'), { theme: t, size: 'large', shape: 'pill', text: 'signin_with', width: 260 });
+        } catch (e) {
+            const b = document.getElementById('mw-signin-btn'); if (b) b.textContent = e.message + ' — check your connection.';
+        }
+    },
+
     logout() {
         localStorage.removeItem(this.KEY);
-        try { google.accounts.id.disableAutoSelect(); } catch (e) {}
+        try { window.google && google.accounts.id.disableAutoSelect(); } catch (e) {}
         this.render();
         window.dispatchEvent(new CustomEvent('mw-auth-changed'));
     },
@@ -133,7 +170,7 @@ const Auth = {
             slot.innerHTML = `
                 <span style="display:inline-flex;align-items:center;gap:8px;background:rgba(129,140,248,0.1);border:1px solid rgba(129,140,248,0.3);border-radius:20px;padding:4px 10px 4px 4px">
                     ${u.picture ? `<img src="${u.picture}" referrerpolicy="no-referrer" style="width:24px;height:24px;border-radius:50%">` : '👤'}
-                    <span style="font-size:12px;font-weight:700;color:var(--text-primary)">${first}</span>
+                    <span class="auth-name" style="font-size:12px;font-weight:700;color:var(--text-primary)">${first}</span>
                     <button onclick="Auth.logout()" title="Sign out" style="background:none;border:none;color:var(--text-secondary);cursor:pointer;font-size:12px;padding:0 2px">✕</button>
                 </span>`;
             return;
@@ -141,6 +178,7 @@ const Auth = {
         // Not signed in → render the Google button (when configured + script loaded)
         if (GOOGLE_CLIENT_ID.startsWith('PASTE_')) { slot.innerHTML = ''; return; }
         slot.innerHTML = '<div id="gsi-btn"></div>';
+        this.loadGsi().catch(() => {});
         let tries = 0;
         const boot = () => {
             if (window.google && google.accounts && google.accounts.id) {
@@ -151,7 +189,8 @@ const Auth = {
                     });
                     google.accounts.id.renderButton(
                         document.getElementById('gsi-btn'),
-                        { theme: 'filled_black', size: 'medium', shape: 'pill', text: 'signin_with' }
+                        window.innerWidth < 640 ? { type: 'icon', theme: 'outline', size: 'medium', shape: 'circle' }        // phones: just the G
+                                                : { theme: 'filled_black', size: 'medium', shape: 'pill', text: 'signin_with' }
                     );
                 } catch (e) { console.warn('GSI init failed', e); }
             } else if (tries++ < 40) {

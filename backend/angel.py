@@ -154,8 +154,15 @@ def login(force=False):
             _sess.update(fail_at=time.time(), fails=_sess["fails"] + 1,
                          error="Angel One login failed: %s" % (d.get("message") or d.get("errorcode") or "unknown"))
             raise AngelError(_sess["error"])
-        _sess.update(jwt=jwt, at=time.time(), error=None, fail_at=0.0, fails=0)
+        _sess.update(jwt=jwt, at=time.time(), error=None, fail_at=0.0, fails=0,
+                     feed=(d.get("data") or {}).get("feedToken"))
         return jwt
+
+
+def feed_token():
+    """The feed token from the current login (needed by the live price stream, angel_ws.py)."""
+    login()
+    return _sess.get("feed")
 
 
 def _call(path, body):
@@ -192,7 +199,21 @@ def quotes(keys, max_age=3.0):
     Fetches only what's stale, 50 a request, about one request a second."""
     t0 = time.time()
     out, stale = {}, []
+    live = {}
+    try:                                           # the live stream first (angel_ws.py); REST for the rest
+        import angel_ws
+        angel_ws.want(keys)
+        live = angel_ws.get(keys)
+    except Exception:
+        live = {}
     for k in dict.fromkeys(keys):
+        if k in live:
+            q = live[k]
+            c = _qcache.get(k)
+            if c and not q.get("symbol"):
+                q = dict(q, symbol=c[1].get("symbol"))
+            out[k] = q
+            continue
         c = _qcache.get(k)
         if c and t0 - c[0] <= max_age:
             out[k] = c[1]

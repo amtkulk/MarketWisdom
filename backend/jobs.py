@@ -32,8 +32,9 @@ JOBS = {
     "sd2m": ("Modified SD2 (with adjustments) record", 70 * 60, "every 2 min 9:22 AM–3 PM, closed after 3 PM"),
     "ml_train": ("Market Brain — ML model retrain", 70 * 60, "every evening after the daily prices"),
     "ml_history": ("Market Brain — daily history snapshot", 70 * 60, "3:40 PM on trading days"),
+    "angel_ws": ("Angel One live price stream", 5, "9:00 AM–3:45 PM on trading days"),
 }
-MARKET_ONLY = {"oi_writers", "paper_orders"}
+MARKET_ONLY = {"oi_writers", "paper_orders", "angel_ws"}
 DAYTIME_ONLY = {"ipo", "tg_global"}
 _mem = {}
 _lock = threading.Lock()
@@ -43,6 +44,18 @@ _last_alert = {}
 
 def now_ist():
     return dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)
+
+
+def market_busy(n=None):
+    """True from 9:00 AM to 3:35 PM on NSE trading days. Heavy jobs (a year of minute prices, model training)
+    wait until after that, so pages and live strategies stay fast and Angel One's limits stay free."""
+    n = n or now_ist()
+    try:
+        import daytrader_core as core
+        trading = core.trading_day(n.date())[0]
+    except Exception:
+        trading = n.weekday() < 5
+    return trading and dt.time(9, 0) <= n.time() <= dt.time(15, 35)
 
 
 def _db_load():

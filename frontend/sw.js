@@ -5,11 +5,11 @@
 //    file never changes (a release changes the ?v=), so there is no reason to download
 //    400 KB of JavaScript again on every visit — this is what made repeat visits slow.
 //  * API calls and other sites (Google sign-in, fonts, ads) are not touched.
-const CACHE_NAME = 'market-wisdom-v131';
+const CACHE_NAME = 'market-wisdom-v132';
 const V = CACHE_NAME.split('-v').pop();
 const urlsToCache = [
   '/', '/manifest.json', '/logo-96.jpg',
-  ...['style.css', 'api.js', 'auth.js', 'components.js', 'app.js'].map(f => `/${f}?v=${V}`)   // page files load on demand
+  ...['style.css', 'api.js', 'auth.js', 'components.js', 'shell.js', 'app.js'].map(f => `/${f}?v=${V}`)   // page files load on demand
 ];
 
 // Install: pre-cache the shell for offline use; DO NOT skipWaiting so an open

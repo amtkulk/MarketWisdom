@@ -610,9 +610,18 @@ def get_backtest():
     return d
 
 
-def run_backtest_bg():
+def run_backtest_bg(force=False):
+    """Start the 1-year backtest. During market hours it only runs if there is none yet (or force=True),
+    because it downloads a year of minute prices from Angel One."""
     if _state["bt_running"]:
         return False
+    try:
+        import jobs
+        if not force and jobs.market_busy() and get_backtest():
+            _state["bt_err"] = "Rebuild waits until 3:35 PM (market hours)."
+            return False
+    except Exception:
+        pass
 
     def go():
         _state["bt_running"] = True

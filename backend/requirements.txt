@@ -20,3 +20,4 @@ google-auth
 itsdangerous
 pypdf
 scikit-learn
+websocket-client

@@ -374,8 +374,9 @@ def _loop():
             d, _ = _db().get_screener_results("ml_brain")
             data = eod.get(wait=False)
             sess = ((data or {}).get("index") or {}).get("NIFTY", {}).get("d", [None])[-1] if data else None
-            if data and sess and (not isinstance(d, dict) or d.get("session") != sess) and not _st["busy"]:
-                retrain_bg()                                   # new daily prices → retrain (about a minute)
+            import jobs
+            if data and sess and (not isinstance(d, dict) or d.get("session") != sess) and not _st["busy"] and not jobs.market_busy(n):
+                retrain_bg()                                   # new daily prices → retrain (about a minute), outside market hours
             h, _ = _db().get_screener_results("ml_history")
             if n.weekday() < 5 and n.time() >= dt.time(15, 40) and not (isinstance(h, dict) and n.date().isoformat() in h):
                 try:
