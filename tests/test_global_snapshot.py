@@ -16,6 +16,7 @@ DATA = {"us": [{"name": "S&P 500", "price": 6012.34, "change": 27, "pct": 0.45},
         "europe": [], "commodities": [{"name": "Gold", "price": 2650.1, "pct": 0.3}], "currencies": [{"name": "USD/INR", "price": 84.12, "pct": 0.01}],
         "movers": [{"name": "Nikkei 225", "pct": -0.8}], "news": [{"headline": "Fed <holds> rates", "link": "https://x.y/z"}]}
 G.fetch = lambda: DATA
+G.india_lines = lambda: []                     # FII + PCR block: tested in test_fii_positions
 NOW = [dt.datetime(2026, 12, 14, 5, 59)]
 G.now_ist = lambda: NOW[0]
 assert G.due() is None

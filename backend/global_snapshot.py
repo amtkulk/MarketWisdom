@@ -25,6 +25,7 @@ TITLES = {
     (21, 0): "🇺🇸 US market is open",
     (23, 0): "🌙 Late night global check",
 }
+INDIA_SLOTS = ((8, 0), (9, 13))                     # morning posts also carry FII positions + Nifty PCR
 _st = {"started": False}
 _lock = threading.Lock()
 
@@ -72,6 +73,54 @@ def _row(d, index=False):
         return "%s %s  <b>%s</b>  %+.2f%%" % (dot, esc(d.get("name")), str(p), pct)
 
 
+def pcr_lines(data=None, today=None):
+    """Nifty PCR for the current weekly and monthly expiry, from NSE's end-of-day F&O file."""
+    import fo_bhav
+    data = data if data is not None else fo_bhav.latest()
+    exps = ((data or {}).get("symbols") or {}).get("NIFTY")
+    if not exps:
+        return []
+    today = today or now_ist().date()
+    wk, mo = fo_bhav.pick_expiries(list(exps), today)
+    if not wk:
+        return []
+
+    def one(label, e):
+        a = exps[e]
+        pcr = round(a["pe"] / a["ce"], 2) if a.get("ce") else 0
+        sig = "bullish (puts written)" if pcr > 1.2 else "bearish (calls written)" if pcr < 0.8 else "neutral"
+        return "%s (%s): <b>%.2f</b> · %s" % (label, dt.date.fromisoformat(e).strftime("%d %b").lstrip("0"), pcr, sig)
+    asof = dt.date.fromisoformat(data["trade_date"]).strftime("%d %b").lstrip("0") if data.get("trade_date") else ""
+    out = ["📊 <b>Nifty PCR</b>" + (" — %s close" % asof if asof else "")]
+    if wk == mo:
+        out.append(one("Weekly = monthly", wk))
+        nxt = sorted(e for e in exps if e[:7] > wk[:7])
+        if nxt:
+            nm = max(e for e in nxt if e[:7] == nxt[0][:7])
+            out.append(one("Next monthly", nm))
+    else:
+        out.append(one("Weekly", wk))
+        out.append(one("Monthly", mo))
+    return out
+
+
+def india_lines():
+    """FII positions + Nifty PCR. Never raises: a missing piece is just left out."""
+    out = []
+    try:
+        import fii_positions
+        out += fii_positions.lines(fii_positions.latest())
+    except Exception as e:
+        print(f"[Global TG] FII positions: {e}")
+    try:
+        p = pcr_lines()
+        if p:
+            out += ([""] if out else []) + p
+    except Exception as e:
+        print(f"[Global TG] PCR: {e}")
+    return out
+
+
 def message(data, slot):
     from telegram_push import esc
     n = now_ist()
@@ -93,6 +142,10 @@ def message(data, slot):
             lines.append("<b>%s</b>" % head)
             lines += rows
             lines.append("")
+    if slot in INDIA_SLOTS:
+        ind = india_lines()
+        if ind:
+            lines += ind + [""]
     mv = data.get("movers") or []
     if mv:
         lines.append("⚡ <b>Biggest moves:</b> " + ", ".join("%s %+.1f%%" % (esc(m.get("name")), float(m.get("pct") or 0)) for m in mv[:4]))
