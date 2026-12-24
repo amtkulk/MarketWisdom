@@ -104,7 +104,19 @@ def pcr_lines(data=None, today=None):
     return out
 
 
-def india_lines():
+def india_lines(budget=40):
+    """FII positions + Nifty PCR, given at most `budget` seconds (NSE can be slow) so the post is never held up."""
+    box = {}
+    t = threading.Thread(target=lambda: box.update(v=_india_lines()), daemon=True)
+    t.start()
+    t.join(budget)
+    if "v" not in box:
+        print("[Global TG] FII/PCR took too long — posting without them")
+        return []
+    return box["v"]
+
+
+def _india_lines():
     """FII positions + Nifty PCR. Never raises: a missing piece is just left out."""
     out = []
     try:
@@ -172,7 +184,8 @@ def post(slot=None):
     ok = tg.channel(message(data, slot or (now_ist().hour, now_ist().minute)), silent=slot in ((23, 0), (6, 0)))
     try:
         import jobs
-        jobs.beat("tg_global", ok, "posted %s" % (("%d:%02d" % slot) if slot else "on demand") if ok else "Telegram refused the post")
+        jobs.beat("tg_global", ok, "posted %s" % (("%d:%02d" % slot) if slot else "on demand") if ok
+                  else "Telegram refused the post: %s" % (tg.last_error.get("text") or "no reason given"))
     except Exception:
         pass
     return ok
@@ -198,16 +211,47 @@ def _mark(day, slot):
     save_screener_results("tg_global_sent", d)
 
 
-def due(n=None, sent=None):
-    """The slot to post now, if any."""
+RETRY_GAP, MAX_TRIES = 180, 3      # a failed post is tried again after 3 min, up to 3 times (within the window)
+
+
+def _tries():
+    try:
+        from database import get_screener_results
+        d, _ = get_screener_results("tg_global_tries")
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _try_note(day, slot, ok=None, err=None):
+    """Record an attempt (ok=None: starting) or its result."""
+    from database import save_screener_results
+    d = {k: v for k, v in _tries().items() if k >= (now_ist().date() - dt.timedelta(days=3)).isoformat()}
+    r = d.setdefault(day, {}).setdefault("%d:%02d" % slot, {"n": 0, "at": 0, "ok": None, "err": None})
+    if ok is None:
+        r.update(n=r["n"] + 1, at=time.time(), ok=None)
+    else:
+        r.update(ok=bool(ok), err=err)
+    save_screener_results("tg_global_tries", d)
+
+
+def due(n=None, sent=None, tries=None):
+    """The slot to post now, if any. A slot whose post failed comes back (3 min later, up to 3 tries)."""
     n = n or now_ist()
     if n.weekday() >= 5:                            # no scheduled posts on Saturday or Sunday
         return None
     sent = _sent() if sent is None else sent
+    tries = (_tries() if tries is None else tries).get(n.date().isoformat(), {})
     done = set(sent.get(n.date().isoformat(), []))
     for h, m in SLOTS:
         t = dt.datetime.combine(n.date(), dt.time(h, m))
-        if t <= n <= t + dt.timedelta(minutes=LATE_OK) and "%d:%02d" % (h, m) not in done:
+        key = "%d:%02d" % (h, m)
+        if not (t <= n <= t + dt.timedelta(minutes=LATE_OK)):
+            continue
+        if key not in done:
+            return (h, m)
+        r = tries.get(key)
+        if r and r.get("ok") is False and r.get("n", 0) < MAX_TRIES and time.time() - r.get("at", 0) >= RETRY_GAP:
             return (h, m)
     return None
 
@@ -222,13 +266,21 @@ def _loop():
                 if slot:
                     with _lock:
                         if due() == slot:
-                            _mark(now_ist().date().isoformat(), slot)     # mark first: never double-post
+                            day = now_ist().date().isoformat()
+                            _mark(day, slot)                              # mark first: never double-post
+                            _try_note(day, slot)
+                            ok, err = False, None
                             try:
-                                post(slot)
+                                ok = post(slot)
+                                if not ok:
+                                    err = tg.last_error.get("text") or "Telegram refused the post"
                             except Exception as e:
+                                err = str(e)[:200]
                                 print(f"[GlobalSnapshot] {e}")
+                            _try_note(day, slot, ok, err)
+                            if not ok:
                                 import jobs
-                                jobs.beat("tg_global", False, str(e)[:200])
+                                jobs.beat("tg_global", False, "%d:%02d not posted: %s — will retry" % (slot[0], slot[1], err))
         except Exception as e:
             print(f"[GlobalSnapshot] loop: {e}")
         time.sleep(30)
